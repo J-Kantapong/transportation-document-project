@@ -692,6 +692,62 @@ describe('BillingService.updateInvoice', () => {
     expect(all.lineDelete).not.toHaveBeenCalled();
   });
 
+  describe('ไม่เก็บใบเสร็จรถเก่าของงานสลับเลข (ผู้ใช้ 2026-11-30)', () => {
+    const swapBill = (swap: Record<string, unknown> = { swapReceiptAmount: 635 }, feeTotal = 6380) => ({
+      ...issued(),
+      feeTotal,
+      netTotal: feeTotal + 1484,
+      lines: [
+        line('l1', { chassis: 'CH1', plateText: 'กก 7733', receiptAmount: 3745, serviceFee: 700, plateSwapId: 's1', ...swap }),
+        line('l2', { chassis: 'CH2', plateText: '', receiptAmount: 2000, serviceFee: 500 }),
+      ],
+    });
+
+    it('เอายอดออกพร้อมเหตุผล ยอดบิลลด งานสลับเลขยังผูกกับบิล และเก็บประวัติ', async () => {
+      const { svc, invoiceUpdate, lineUpdate, auditCreate } = editService(swapBill());
+      await svc.updateInvoice('i1', { swapExclusions: [{ lineId: 'l1', reason: ' ลูกค้าจ่ายแล้ว ' }], remark: 'ลูกค้าจ่ายแล้ว' });
+      expect(lineUpdate).toHaveBeenCalledWith({ where: { id: 'l1' }, data: { swapReceiptAmount: null, swapExcludedAmount: 635, swapExcludedReason: 'ลูกค้าจ่ายแล้ว' } });
+      expect(invoiceUpdate.mock.calls[0][0].data).toMatchObject({ feeTotal: 5745, serviceTotal: 1400, netTotal: 7229 });
+      expect(auditCreate.mock.calls[0][0].data.changes).toMatchObject({
+        'รถ กก 7733 · swapReceiptAmount': { from: 635, to: null },
+        'รถ กก 7733 · swapExcludedReason': { from: null, to: 'ลูกค้าจ่ายแล้ว' },
+      });
+    });
+
+    it('แก้ยอดคันเดียวกันพร้อมกันได้ และแก้ยอดอย่างเดียวไม่ทำให้ยอดที่เอาออกกลับมา', async () => {
+      const both = editService(swapBill());
+      await both.svc.updateInvoice('i1', {
+        lines: [lineInput('l1', { receiptAmount: 3745, serviceFee: 800 })],
+        swapExclusions: [{ lineId: 'l1', reason: 'จ่ายแล้ว' }],
+        remark: 'r',
+      });
+      expect(both.lineUpdate.mock.calls[0][0].data).toMatchObject({ serviceFee: 800, swapReceiptAmount: null, swapExcludedAmount: 635 });
+      expect(both.invoiceUpdate.mock.calls[0][0].data).toMatchObject({ feeTotal: 5745, serviceTotal: 1500 });
+
+      const off = editService(swapBill({ swapReceiptAmount: null, swapExcludedAmount: 635, swapExcludedReason: 'จ่ายแล้ว' }, 5745));
+      await off.svc.updateInvoice('i1', { lines: [lineInput('l1', { receiptAmount: 3745, serviceFee: 800 })], remark: 'r' });
+      expect(off.lineUpdate.mock.calls[0][0].data).not.toHaveProperty('swapExcludedAmount');
+      expect(off.invoiceUpdate.mock.calls[0][0].data).toMatchObject({ feeTotal: 5745 });
+    });
+
+    it('ใส่กลับเข้าบิลได้ด้วยยอดเดิม', async () => {
+      const { svc, invoiceUpdate, lineUpdate } = editService(swapBill({ swapReceiptAmount: null, swapExcludedAmount: 635, swapExcludedReason: 'จ่ายแล้ว' }, 5745));
+      await svc.updateInvoice('i1', { swapExclusions: [{ lineId: 'l1', reason: null }], remark: 'ยังไม่จ่าย' });
+      expect(lineUpdate).toHaveBeenCalledWith({ where: { id: 'l1' }, data: { swapReceiptAmount: 635, swapExcludedAmount: null, swapExcludedReason: null } });
+      expect(invoiceUpdate.mock.calls[0][0].data).toMatchObject({ feeTotal: 6380 });
+    });
+
+    it('ต้องมีเหตุผล และใช้ได้เฉพาะรถที่มีใบเสร็จรถเก่าในบิล', async () => {
+      const { svc, lineUpdate } = editService(swapBill());
+      for (const reason of ['  ', undefined]) {
+        await expect(svc.updateInvoice('i1', { swapExclusions: [{ lineId: 'l1', reason }], remark: 'r' })).rejects.toMatchObject({ status: 400 });
+      }
+      await expect(svc.updateInvoice('i1', { swapExclusions: [{ lineId: 'l2', reason: 'x' }], remark: 'r' })).rejects.toMatchObject({ status: 400 });
+      await expect(svc.updateInvoice('i1', { removeLineIds: ['l1'], swapExclusions: [{ lineId: 'l1', reason: 'x' }], remark: 'r' })).rejects.toMatchObject({ status: 400 });
+      expect(lineUpdate).not.toHaveBeenCalled();
+    });
+  });
+
   it('แก้ชื่องานและค่าใช้จ่ายอื่นๆ', async () => {
     const { svc, invoiceUpdate, auditCreate } = editService();
     await svc.updateInvoice('i1', { jobLabel: 'จดทะเบียนรถยนต์ใหม่', extras: [], remark: 'ไม่มีค่าส่ง' });
