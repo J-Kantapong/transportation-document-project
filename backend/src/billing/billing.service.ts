@@ -1489,7 +1489,9 @@ export class BillingService {
   // บิลค้างรับเงินเก่าหลุดจากหน้าจอ กดรับเงิน/ยกเลิกไม่ได้ และยอดรอรับเงินต่ำกว่าหน้าภาพรวม)
   // offset = ข้ามประวัติไปกี่ใบ สำหรับปุ่ม "โหลดเพิ่ม" (ส่งกลับเฉพาะประวัติ), limit = ขนาดหน้าประวัติ สูงสุด 1,000
   // ใช้ตอนโหลดใหม่หลังรับเงิน/ยกเลิกให้ได้เท่าที่เปิดดูอยู่ - outstanding = บิล ISSUED ทั้งหมด ตรงกับหน้าภาพรวม
-  async listInvoices(params: { offset?: string; limit?: string } = {}) {
+  // customerId = เฉพาะบิลของเจ้าของงานรายเดียว (ผู้ใช้ 2026-11-30) กรองที่นี่เพราะประวัติโหลดทีละหน้า - outstanding เป็นของรายนั้นด้วย
+  async listInvoices(params: { offset?: string; limit?: string; customerId?: string } = {}) {
+    const owner = params.customerId ? { customerId: params.customerId } : {};
     const pageSize = Math.min(1000, Math.max(1, Number.parseInt(params.limit ?? String(INVOICE_HISTORY_PAGE), 10) || INVOICE_HISTORY_PAGE));
     const offset = Math.max(0, Number.parseInt(params.offset ?? '0', 10) || 0);
     const orderBy = [{ issueDate: 'desc' as const }, { createdAt: 'desc' as const }];
@@ -1497,15 +1499,15 @@ export class BillingService {
     // (รอรับเงิน + ประวัติ) และยอดรอรับเงินไม่ตรงกับรายการ - อ่านอย่างเดียวใน RepeatableRead ไม่มี serialization error
     const { issued, history, outstanding, audits } = await this.prisma.$transaction(
       async (tx) => {
-        const issued = offset === 0 ? await tx.invoice.findMany({ where: { status: 'ISSUED' }, orderBy, include: INVOICE_INCLUDE }) : [];
+        const issued = offset === 0 ? await tx.invoice.findMany({ where: { status: 'ISSUED', ...owner }, orderBy, include: INVOICE_INCLUDE }) : [];
         const history = await tx.invoice.findMany({
-          where: { status: { not: 'ISSUED' } },
+          where: { status: { not: 'ISSUED' }, ...owner },
           orderBy,
           skip: offset,
           take: pageSize + 1, // เกินมา 1 ใบ = ยังมีหน้าถัดไป
           include: INVOICE_INCLUDE,
         });
-        const outstanding = await tx.invoice.aggregate({ where: { status: 'ISSUED' }, _count: { _all: true }, _sum: { netTotal: true } });
+        const outstanding = await tx.invoice.aggregate({ where: { status: 'ISSUED', ...owner }, _count: { _all: true }, _sum: { netTotal: true } });
         // จำนวนประวัติแก้/ยกเลิก/ย้อนรับเงินของแต่ละใบ (AuditLog) - หน้าจอแสดงปุ่ม "ประวัติ" เฉพาะใบที่มี
         const ids = [...issued, ...history].map((i) => i.id);
         const audits = ids.length
@@ -1526,6 +1528,19 @@ export class BillingService {
       invoices: invoices.map((i) => this.mapInvoice(i, historyCount.get(i.id) ?? 0)),
       hasMore: history.length > pageSize,
       outstanding: { count: outstanding._count._all, total: round2(Number(outstanding._sum.netTotal ?? 0)) },
+    };
+  }
+
+  // ลูกค้าที่มีใบวางบิลหรือใบกำกับในระบบ (รวมใบที่ยกเลิก) - ตัวเลือกกรอง "เจ้าของงาน" ของทั้งสองหน้า
+  async documentCustomers() {
+    const rows = await this.prisma.customer.findMany({
+      where: { OR: [{ invoices: { some: {} } }, { taxInvoices: { some: {} } }] },
+      select: { id: true, name: true, company: true, branch: true, _count: { select: { invoices: true, taxInvoices: true } } },
+    });
+    return {
+      customers: rows
+        .map((c) => ({ id: c.id, name: c.company || c.name, branch: c.branch, invoices: c._count.invoices, taxInvoices: c._count.taxInvoices }))
+        .sort((a, b) => a.name.localeCompare(b.name, 'th')),
     };
   }
 

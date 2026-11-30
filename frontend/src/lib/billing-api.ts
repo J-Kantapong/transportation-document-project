@@ -609,7 +609,16 @@ export interface ClosedBillingVehicle {
 export interface InvoiceList {
   invoices: Invoice[];
   hasMore: boolean; // ยังมีประวัติเก่ากว่านี้
-  outstanding: { count: number; total: number }; // บิลรอรับเงินทั้งหมดในระบบ นับฝั่ง server (ตรงกับหน้าภาพรวม)
+  outstanding: { count: number; total: number }; // บิลรอรับเงินทั้งหมดในระบบ นับฝั่ง server (ตรงกับหน้าภาพรวม) - ส่ง customerId = เฉพาะเจ้าของงานรายนั้น
+}
+
+// GET /api/billing/document-customers: ตัวเลือกกรอง "เจ้าของงาน" ของหน้าใบวางบิล / ใบกำกับ (ผู้ใช้ 2026-11-30)
+export interface DocumentCustomer {
+  id: string;
+  name: string;
+  branch: string | null;
+  invoices: number; // จำนวนใบวางบิลทุกสถานะ
+  taxInvoices: number; // จำนวนใบกำกับรวมใบที่ยกเลิก
 }
 
 export interface CreateInvoiceInput {
@@ -692,7 +701,8 @@ export const billingApi = {
   getRates: (customerId: string) => request<{ rates: ServiceFeeRate[] }>(`/api/billing/customers/${encodeURIComponent(customerId)}/rates`),
   replaceRates: (customerId: string, rates: ServiceFeeRateInput[]) =>
     request<{ rates: ServiceFeeRate[] }>(`/api/billing/customers/${customerId}/rates`, json("PUT", { rates })),
-  listInvoices: (params: { offset?: number; limit?: number } = {}) =>
+  documentCustomers: () => request<{ customers: DocumentCustomer[] }>("/api/billing/document-customers"),
+  listInvoices: (params: { offset?: number; limit?: number; customerId?: string } = {}) =>
     request<InvoiceList>(`/api/billing/invoices?${new URLSearchParams(Object.entries(params).filter(([, v]) => v !== undefined).map(([k, v]) => [k, String(v)]))}`),
   createInvoice: (data: CreateInvoiceInput) => request<{ invoice: Invoice }>("/api/billing/invoices", json("POST", data)),
   // งานอื่นๆ ที่พร้อมวางบิล + ตารางราคาต่อลูกค้า / ออกบิลจากงานที่เลือก (server คิดค่าธรรมเนียมจากใบเสร็จเอง)

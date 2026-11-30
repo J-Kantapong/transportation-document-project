@@ -79,3 +79,7 @@ Project documentation for Claude Code and Codex. Moved here unchanged from `CLAU
   `POST /api/billing/tax-invoices/custom` { customerId, issueDate (= paid date), items, whtAmount, whtMethod,
   buyerNotVatRegistered?, replacesId? }; TaxInvoice reads now return `invoiceNo` / `invoiceId` null for these. Page
   `/accounting/tax-invoices/new` (`?replaces=<id>`), button on `/accounting/tax-invoices`; `InvoiceItemsEditor` has `hideCost`.
+
+- Job-owner filter (user 2026-11-30): the same "เจ้าของงาน" select on `/accounting/tax-invoices` filters the waiting-bills panel and
+  the tax invoices of the month (list and totals) in the browser; the month still applies. The sales-tax Excel and the accounting
+  ZIP always cover the whole month for every customer (a note says so while filtered).
