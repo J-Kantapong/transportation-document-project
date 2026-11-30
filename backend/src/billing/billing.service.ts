@@ -104,11 +104,15 @@ type LineAmounts = {
   // งานสลับเลขของรถคันนี้ (ผู้ใช้ 2026-09-28) - ทั้งคู่มีหรือไม่มีพร้อมกันเสมอ
   plateSwapId: string | null;
   swapReceiptAmount: number | null;
+  // ไม่เก็บใบเสร็จรถเก่าในบิลนี้ (ผู้ใช้ 2026-11-30) - ตั้งได้ที่หน้าแก้บิลเท่านั้น (swapExclusions)
+  swapExcludedAmount: number | null;
+  swapExcludedReason: string | null;
   // ส่วนของรถคันนี้ในใบเสร็จแจ้งย้าย (ขั้น 2, ผู้ใช้ 2026-10-08) - ระบบอ่านจาก Vehicle.transferBillCost ตอนออกบิลเอง หน้าจอส่งมาไม่ได้
   // รวมอยู่ในยอดค่าธรรมเนียมของบิล (computeInvoiceTotals) เก็บแยกจาก receiptAmount เพื่อให้ย้อนตรวจได้ · แก้ที่หน้าแก้บิลไม่ได้
   transferReceiptAmount: number | null;
 };
 const LINE_FIELDS = ['receiptAmount', 'serviceFee', 'serviceLabel', 'deduction', 'deductionNote'] as const;
+const SWAP_FIELDS = ['swapReceiptAmount', 'swapExcludedAmount', 'swapExcludedReason'] as const;
 
 // ข้อมูลรถที่บิลเก็บไว้ (snapshot) - ใช้ทั้งตอนออกบิลและตอน "ใช้ข้อมูลรถล่าสุด" ในหน้าแก้บิล (ผู้ใช้ 2026-09-27, F53a)
 type LineSnapshot = { chassis: string; brandName: string; body: string | null; plateText: string; receiptNo: string | null; deliveredDate: Date | null };
@@ -178,8 +182,26 @@ function parseLineAmounts(l: Record<string, unknown>): LineAmounts {
     deductionNote: deduction > 0 ? optionalText(l.deductionNote, 'เหตุผลที่หัก') : null,
     plateSwapId,
     swapReceiptAmount,
+    swapExcludedAmount: null,
+    swapExcludedReason: null,
     transferReceiptAmount: null, // createInvoice ใส่จากข้อมูลรถใต้ล็อก / updateInvoice คงค่าเดิมของบรรทัด
   };
+}
+
+// lineId -> เหตุผลที่ไม่เก็บใบเสร็จรถเก่าในบิลนี้ (null = กลับมาเก็บ) - เหตุผลบังคับเพราะพิมพ์ในใบแนบ
+function parseSwapExclusions(raw: unknown): Map<string, string | null> {
+  if (raw === undefined) return new Map();
+  if (!Array.isArray(raw)) throw bad('swapExclusions ต้องเป็นรายการ');
+  const out = new Map<string, string | null>();
+  for (const x of raw as Array<Record<string, unknown>>) {
+    if (typeof x?.lineId !== 'string') throw bad('รายการรถไม่ถูกต้อง');
+    if (out.has(x.lineId)) throw bad('มีรถซ้ำในรายการที่แก้');
+    const reason = x.reason === null ? null : optionalText(x.reason, 'เหตุผลที่ไม่เก็บใบเสร็จรถเก่า');
+    if (x.reason !== null && !reason) throw bad('ต้องใส่เหตุผลที่ไม่เก็บใบเสร็จรถเก่า');
+    if (reason && reason.length > 200) throw bad('เหตุผลที่ไม่เก็บใบเสร็จรถเก่ายาวเกิน 200 ตัวอักษร');
+    out.set(x.lineId, reason);
+  }
+  return out;
 }
 
 function parseExtras(raw: unknown): Extra[] {
@@ -280,6 +302,8 @@ const lineAmountsOf = (l: {
   deductionNote: string | null;
   plateSwapId?: string | null;
   swapReceiptAmount?: unknown;
+  swapExcludedAmount?: unknown;
+  swapExcludedReason?: string | null;
   transferReceiptAmount?: unknown;
 }): LineAmounts => ({
   receiptAmount: Number(l.receiptAmount),
@@ -290,6 +314,8 @@ const lineAmountsOf = (l: {
   // บรรทัดที่ออกก่อนมีงานสลับเลขในบิลเป็น null ทั้งคู่ คิดเหมือนเดิมทุกประการ
   plateSwapId: l.plateSwapId ?? null,
   swapReceiptAmount: l.swapReceiptAmount === null || l.swapReceiptAmount === undefined ? null : Number(l.swapReceiptAmount),
+  swapExcludedAmount: l.swapExcludedAmount === null || l.swapExcludedAmount === undefined ? null : Number(l.swapExcludedAmount),
+  swapExcludedReason: l.swapExcludedReason ?? null,
   transferReceiptAmount: l.transferReceiptAmount === null || l.transferReceiptAmount === undefined ? null : Number(l.transferReceiptAmount),
 });
 
@@ -534,6 +560,8 @@ export interface UpdateInvoiceDto {
   removeLineIds?: unknown; // คันที่เอาออกจากบิล - รถกลับเข้าคิวรอวางบิล
   // คันที่ให้ดึงข้อมูลรถล่าสุดลงบิล (ทะเบียน เลขที่ใบเสร็จ ยี่ห้อ ประเภทรถ เลขตัวถัง วันที่ส่งงาน) - เช่น แก้ทะเบียนที่ AI อ่านผิดหลังออกบิล
   refreshLineIds?: unknown;
+  // งานสลับเลข (ผู้ใช้ 2026-11-30): [{ lineId, reason }] reason = ไม่เก็บใบเสร็จรถเก่าในบิลนี้เพราะอะไร · null = กลับมาเก็บตามเดิม
+  swapExclusions?: unknown;
   applyCurrentTerms?: unknown; // true = คิด VAT / หัก ณ ที่จ่ายใหม่ตามเงื่อนไขปัจจุบันของลูกค้า ณ วันออกบิล
   items?: unknown; // บรรทัดกำหนดเอง ส่งมา = แทนที่ทั้งชุด
   whtRate?: unknown; // ส่งมา = ใช้อัตรานี้ (มาก่อน applyCurrentTerms)
@@ -1657,6 +1685,8 @@ export class BillingService {
     }
     const refreshIds = new Set((dto.refreshLineIds ?? []) as string[]);
     if ([...refreshIds].some((rid) => removeIds.has(rid))) throw bad('รถคันเดียวกันดึงข้อมูลล่าสุดและเอาออกจากบิลพร้อมกันไม่ได้');
+    const swapExclusions = parseSwapExclusions(dto.swapExclusions);
+    if ([...swapExclusions.keys()].some((lid) => removeIds.has(lid))) throw bad('รถคันเดียวกันแก้ใบเสร็จรถเก่าและเอาออกจากบิลพร้อมกันไม่ได้');
     const applyCurrentTerms = dto.applyCurrentTerms === true;
     const expectedUpdatedAt = typeof dto.expectedUpdatedAt === 'string' ? dto.expectedUpdatedAt : null;
     const nextItemsInput = dto.items === undefined ? undefined : parseItems(dto.items);
@@ -1675,7 +1705,7 @@ export class BillingService {
         if (invoice.status !== 'ISSUED') throw conflict('แก้ไขได้เฉพาะบิลที่ยังไม่รับเงิน');
         assertNoActiveTaxInvoice(invoice.taxInvoices, 'แก้บิล');
         const byId = new Map(invoice.lines.map((l) => [l.id, l]));
-        if ([...updates.keys(), ...removeIds, ...refreshIds].some((lid) => !byId.has(lid))) throw bad('รถบางคันไม่อยู่ในบิลนี้แล้ว กรุณาเปิดหน้าแก้ใหม่');
+        if ([...updates.keys(), ...removeIds, ...refreshIds, ...swapExclusions.keys()].some((lid) => !byId.has(lid))) throw bad('รถบางคันไม่อยู่ในบิลนี้แล้ว กรุณาเปิดหน้าแก้ใหม่');
         const kept = invoice.lines.filter((l) => !removeIds.has(l.id));
         // บรรทัดที่มาจากงานอื่นๆ (sourceType) แก้ที่นี่ไม่ได้ - คงไว้เสมอ ส่วน items ที่ส่งมาแทนที่เฉพาะบรรทัดที่พิมพ์เอง
         // เอางานออกจากบิล / แก้ราคา = ยกเลิกบิลแล้วออกใหม่ (งานกลับเข้าคิวเอง) เพราะบรรทัดนี้ผูกกับงานที่ต้องกันวางบิลซ้ำ
@@ -1704,17 +1734,42 @@ export class BillingService {
           const before = lineAmountsOf(l);
           const after = updates.get(l.id);
           if (after) {
-            // งานสลับเลขที่ผูกไว้ตอนออกบิลและค่าใบเสร็จของรถเก่า แก้ที่หน้าแก้บิลไม่ได้ (ผู้ใช้ 2026-09-28) - คงค่าเดิมเสมอ
-            // ผิดต้องยกเลิกบิลแล้วออกใหม่ เพราะยอดนี้ผูกกับงานสลับเลขซึ่งต้องกันวางบิลซ้ำ
+            // งานสลับเลขที่ผูกไว้ตอนออกบิลและยอดใบเสร็จของรถเก่า แก้เป็นยอดอื่นไม่ได้ (ผู้ใช้ 2026-09-28) - คงค่าเดิมเสมอ
+            // ทำได้แค่เอายอดออกจากบิลพร้อมเหตุผล / ใส่กลับ (swapExclusions ด้านล่าง, ผู้ใช้ 2026-11-30)
             after.plateSwapId = before.plateSwapId;
             after.swapReceiptAmount = before.swapReceiptAmount;
+            after.swapExcludedAmount = before.swapExcludedAmount;
+            after.swapExcludedReason = before.swapExcludedReason;
             after.transferReceiptAmount = before.transferReceiptAmount; // ใบเสร็จแจ้งย้ายก็เช่นกัน - ผิดต้องยกเลิกบิลแล้วออกใหม่
             const diff = diffChanges(before, after, LINE_FIELDS);
             if (Object.keys(diff).length) {
               for (const [field, change] of Object.entries(diff)) changes[`${lineLabel(l)} · ${field}`] = change;
               // ไม่เขียนสองช่องของงานสลับเลขซ้ำ - ค่าเท่าเดิมเสมอ (บรรทัดเก่าก่อนมีฟีเจอร์นี้จะได้ไม่ถูกแตะ)
-              const { plateSwapId: _swapId, swapReceiptAmount: _swapAmount, transferReceiptAmount: _transferAmount, ...writable } = after;
+              const {
+                plateSwapId: _swapId,
+                swapReceiptAmount: _swapAmount,
+                swapExcludedAmount: _exAmount,
+                swapExcludedReason: _exReason,
+                transferReceiptAmount: _transferAmount,
+                ...writable
+              } = after;
               lineWrites.set(l.id, writable);
+            }
+          }
+          const next = { ...(after ?? before) };
+          if (swapExclusions.has(l.id)) {
+            const total = before.swapReceiptAmount ?? before.swapExcludedAmount;
+            if (!before.plateSwapId || total === null) throw bad(`${lineLabel(l)} ไม่มีใบเสร็จรถเก่าของงานสลับเลขในบิลนี้`);
+            // plateSwapId คงไว้เสมอ - งานสลับเลขนี้ถือว่าจบกับบิลนี้แล้ว ไม่กลับเข้าคิววางบิล
+            const reason = swapExclusions.get(l.id) ?? null;
+            const swapValues = reason
+              ? { swapReceiptAmount: null, swapExcludedAmount: total, swapExcludedReason: reason }
+              : { swapReceiptAmount: total, swapExcludedAmount: null, swapExcludedReason: null };
+            const diff = diffChanges(before, swapValues, SWAP_FIELDS);
+            if (Object.keys(diff).length) {
+              for (const [field, change] of Object.entries(diff)) changes[`${lineLabel(l)} · ${field}`] = change;
+              Object.assign(next, swapValues);
+              lineWrites.set(l.id, { ...lineWrites.get(l.id), ...swapValues });
             }
           }
           if (refreshIds.has(l.id)) {
@@ -1729,7 +1784,7 @@ export class BillingService {
               lineWrites.set(l.id, { ...lineWrites.get(l.id), ...fresh });
             }
           }
-          return after ?? before;
+          return next;
         });
         for (const l of invoice.lines.filter((x) => removeIds.has(x.id))) {
           changes[`${lineLabel(l)} · เอาออกจากบิล`] = { from: { chassis: l.chassis, ...lineAmountsOf(l) }, to: null };
@@ -2134,6 +2189,8 @@ export class BillingService {
       deductionNote: string | null;
       plateSwapId: string | null;
       swapReceiptAmount: unknown;
+      swapExcludedAmount?: unknown;
+      swapExcludedReason?: string | null;
       transferReceiptAmount: unknown;
       plateSwap?: { oldChassis: string; oldPlateCategory: string | null; oldPlateNumber: string | null; oldBrand: string; oldOwnerName: string; receiptNo: string | null } | null;
       vehicle?: { documentSubmissions: Array<{ submitDate: Date; urgent: boolean; createdAt: Date }> } | null;
@@ -2207,6 +2264,8 @@ export class BillingService {
         deductionNote: l.deductionNote,
         plateSwapId: l.plateSwapId,
         swapReceiptAmount: l.swapReceiptAmount === null ? null : Number(l.swapReceiptAmount),
+        swapExcludedAmount: num(l.swapExcludedAmount),
+        swapExcludedReason: l.swapExcludedReason ?? null,
         transferReceiptAmount: l.transferReceiptAmount === null ? null : Number(l.transferReceiptAmount),
         swap: l.plateSwap
           ? {

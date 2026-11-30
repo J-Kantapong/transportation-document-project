@@ -509,6 +509,9 @@ const parseMoney = (text: string): number | null => {
   return text.trim() !== "" && Number.isFinite(n) && n >= 0 ? round2(n) : null;
 };
 
+// ยอดใบเสร็จรถเก่าของงานสลับเลขที่ผูกกับบรรทัดนี้ ไม่ว่าบิลจะเก็บอยู่หรือเอาออกแล้ว · null = ไม่มีงานสลับเลข
+const swapAmountOf = (l: InvoiceLine) => l.swapReceiptAmount ?? l.swapExcludedAmount ?? null;
+
 interface EditRow {
   receiptText: string;
   serviceText: string; // ค่าดำเนินการก่อนหัก (= serviceFee + deduction ที่เก็บในบิล)
@@ -516,6 +519,8 @@ interface EditRow {
   deductNote: string;
   label: string;
   remove: boolean;
+  swapOff: boolean; // ไม่เก็บใบเสร็จรถเก่าของงานสลับเลขในบิลนี้ (ผู้ใช้ 2026-11-30)
+  swapReason: string; // เพราะอะไร - บังคับ พิมพ์ในใบแนบ
   refresh: boolean; // ใช้ข้อมูลรถล่าสุด (ทะเบียน / เลขที่ใบเสร็จ ...) แทนที่บิลเก็บไว้
 }
 
@@ -580,6 +585,8 @@ function InvoiceEditDialog({
           deductNote: l.deductionNote ?? "",
           label: l.serviceLabel ?? "",
           remove: false,
+          swapOff: l.swapExcludedAmount != null,
+          swapReason: l.swapExcludedReason ?? "",
           refresh: false,
         },
       ]),
@@ -653,10 +660,10 @@ function InvoiceEditDialog({
   const keptValues = kept.map((l) => valuesOf(l.id));
   const extraValues = extras.map((e) => ({ label: e.label.trim(), amount: parseMoney(e.amountText) }));
   const totals = computeTotals(
-    // ค่าใบเสร็จของงานสลับเลข / ใบเสร็จแจ้งย้ายของคันนั้นแก้ที่นี่ไม่ได้ แต่ยังนับในยอดบิล (backend คงค่าเดิมของบรรทัด)
+    // ยอดใบเสร็จของงานสลับเลขเลือกได้แค่เก็บ / ไม่เก็บ (ผู้ใช้ 2026-11-30) ส่วนใบเสร็จแจ้งย้ายแก้ที่นี่ไม่ได้ แต่ยังนับในยอดบิล
     keptValues.map((v, i) => ({
       ...(typeof v === "string" ? { receiptAmount: 0, serviceFee: 0 } : v),
-      swapReceiptAmount: kept[i].swapReceiptAmount,
+      swapReceiptAmount: rows[kept[i].id].swapOff ? null : swapAmountOf(kept[i]),
       transferReceiptAmount: kept[i].transferReceiptAmount,
     })),
     extraValues.map((e) => ({ amount: e.amount ?? 0 })),
@@ -690,6 +697,14 @@ function InvoiceEditDialog({
         v.serviceLabel !== (l.serviceLabel || null);
       if (changed) changedLines.push({ id: l.id, ...v });
     }
+    const swapExclusions: NonNullable<UpdateInvoiceInput["swapExclusions"]> = [];
+    for (const l of kept) {
+      if (swapAmountOf(l) === null) continue;
+      const row = rows[l.id];
+      const reason = row.swapOff ? row.swapReason.trim() : null;
+      if (reason === "") return fail(`ใส่เหตุผลที่ไม่เก็บใบเสร็จรถเก่าของ ${nameOf(l.id)}`);
+      if (reason !== (l.swapExcludedReason ?? null)) swapExclusions.push({ lineId: l.id, reason });
+    }
     for (const e of extraValues) {
       if (!e.label) return fail("ค่าใช้จ่ายอื่นๆ ต้องมีชื่อรายการ");
       if (e.amount === null) return fail(`ใส่จำนวนเงินของ "${e.label}"`);
@@ -706,6 +721,7 @@ function InvoiceEditDialog({
     if (JSON.stringify(nextExtras) !== JSON.stringify(invoice.extras.map((e) => ({ label: e.label, amount: e.amount })))) edits.extras = nextExtras;
     if (changedLines.length) edits.lines = changedLines;
     if (removeLineIds.length) edits.removeLineIds = removeLineIds;
+    if (swapExclusions.length) edits.swapExclusions = swapExclusions;
     if (refreshLineIds.length) edits.refreshLineIds = refreshLineIds;
     if (useCurrent) edits.applyCurrentTerms = true;
     const itemError = itemRowsProblem(itemRows);
@@ -787,6 +803,7 @@ function InvoiceEditDialog({
               const row = rows[l.id];
               const v = valuesOf(l.id);
               const off = row.remove;
+              const swapAmount = swapAmountOf(l);
               const diffs = diffsOf(l);
               // ยอดใบเสร็จที่พนักงานกรอกไว้ในระบบตอนนี้ ต่างจากที่บิลเก็บไว้ = แสดงเป็นคำแนะนำ (ยอดในบิลยังแก้เองเสมอ)
               const liveReceipt = live?.[l.id]?.receiptAmount ?? null;
@@ -829,6 +846,39 @@ function InvoiceEditDialog({
                         <button type="button" className="text-button" onClick={() => patchRow(l.id, { receiptText: formatMoney(liveReceipt) })}>
                           ใช้ยอดนี้
                         </button>
+                      </div>
+                    )}
+                    {swapAmount !== null && (
+                      <div style={{ fontSize: 12, marginTop: 6, maxWidth: 230, whiteSpace: "normal", overflowWrap: "anywhere" }}>
+                        <span style={row.swapOff && !off ? { textDecoration: "line-through", color: "#5f6b80" } : undefined}>
+                          + ใบเสร็จรถเก่า (สลับเลข) {formatMoney(swapAmount)}
+                        </span>
+                        {l.swap && (
+                          <div className="muted">
+                            {[l.swap.oldPlateText, l.swap.oldChassis, l.swap.receiptNo && `ใบเสร็จ ${l.swap.receiptNo}`].filter(Boolean).join(" · ")}
+                          </div>
+                        )}
+                        <label style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 2 }}>
+                          <input
+                            type="checkbox"
+                            checked={row.swapOff}
+                            disabled={off}
+                            onChange={(e) => patchRow(l.id, { swapOff: e.target.checked })}
+                          />
+                          ไม่เก็บใบเสร็จรถเก่าในบิลนี้
+                        </label>
+                        {row.swapOff && (
+                          <input
+                            type="text"
+                            value={row.swapReason}
+                            disabled={off}
+                            maxLength={200}
+                            placeholder="เพราะอะไร * (พิมพ์ในใบแนบ)"
+                            onChange={(e) => patchRow(l.id, { swapReason: e.target.value })}
+                            style={{ width: "100%", marginTop: 4 }}
+                            aria-label={`เหตุผลที่ไม่เก็บใบเสร็จรถเก่า ${l.plateText || l.chassis}`}
+                          />
+                        )}
                       </div>
                     )}
                   </td>
@@ -1016,6 +1066,9 @@ const FIELD_TEXT: Record<string, string> = {
   serviceLabel: "ข้อความต่อท้าย",
   deduction: "ยอดหัก",
   deductionNote: "เหตุผลที่หัก",
+  swapReceiptAmount: "ใบเสร็จรถเก่า (สลับเลข)",
+  swapExcludedAmount: "ใบเสร็จรถเก่าที่ไม่เก็บ",
+  swapExcludedReason: "เหตุผลที่ไม่เก็บใบเสร็จรถเก่า",
   chassis: "เลขตัวถัง",
   // ข้อมูลรถที่ดึงล่าสุดลงบิล (refreshLineIds, ผู้ใช้ 2026-09-27)
   plateText: "ทะเบียน",
@@ -1024,7 +1077,7 @@ const FIELD_TEXT: Record<string, string> = {
   body: "ประเภทรถ",
   deliveredDate: "วันที่ส่งงาน",
 };
-const MONEY_FIELDS = new Set(["feeTotal", "serviceTotal", "vatAmount", "whtAmount", "netTotal", "receiptAmount", "serviceFee", "deduction", "amount"]);
+const MONEY_FIELDS = new Set(["feeTotal", "serviceTotal", "vatAmount", "whtAmount", "netTotal", "receiptAmount", "serviceFee", "deduction", "amount", "swapReceiptAmount", "swapExcludedAmount"]);
 const RATE_FIELDS = new Set(["vatRate", "whtRate"]);
 
 // คีย์รายคันเป็น "รถ กก 7733 · serviceFee" (backend billing.service.ts updateInvoice)

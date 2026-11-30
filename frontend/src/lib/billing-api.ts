@@ -378,6 +378,9 @@ export interface InvoiceLine {
   // ยอดค่าธรรมเนียมของบรรทัด = receiptAmount + swapReceiptAmount
   plateSwapId: string | null;
   swapReceiptAmount: number | null;
+  // ไม่เก็บใบเสร็จรถเก่าในบิลนี้ + เหตุผล (ผู้ใช้ 2026-11-30) - มีค่า = swapReceiptAmount เป็น null ยอดไม่นับในบิล
+  swapExcludedAmount?: number | null;
+  swapExcludedReason?: string | null;
   // ส่วนของรถคันนี้ในใบเสร็จแจ้งย้าย ขั้น 2 (ผู้ใช้ 2026-10-08) - ระบบใส่ตอนออกบิล รวมอยู่ในค่าธรรมเนียมของบิล แก้ที่หน้าแก้บิลไม่ได้
   // ยอดค่าธรรมเนียมของบรรทัด = receiptAmount + swapReceiptAmount + transferReceiptAmount · null/ไม่มี = ไม่มีใบเสร็จแจ้งย้าย
   transferReceiptAmount?: number | null;
@@ -559,6 +562,7 @@ export interface UpdateInvoiceInput {
   lines?: Array<{ id: string; receiptAmount: number; serviceFee: number; serviceLabel: string | null; deduction: number; deductionNote: string | null }>;
   removeLineIds?: string[];
   refreshLineIds?: string[];
+  swapExclusions?: Array<{ lineId: string; reason: string | null }>; // reason null = กลับมาเก็บใบเสร็จรถเก่า
   applyCurrentTerms?: boolean;
   items?: InvoiceItem[]; // บรรทัดกำหนดเอง ส่งมา = แทนที่ทั้งชุด
   whtRate?: number; // ส่งมา = ใช้อัตรานี้ (มาก่อน applyCurrentTerms)
