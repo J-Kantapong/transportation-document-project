@@ -51,8 +51,14 @@ export class BillingController {
 
   // { invoices, hasMore, outstanding } - บิลรอรับเงินครบทุกใบ + ประวัติทีละหน้า (offset / limit ของประวัติ)
   @Get('invoices')
-  listInvoices(@Query('offset') offset?: string, @Query('limit') limit?: string) {
-    return this.billingService.listInvoices({ offset, limit });
+  listInvoices(@Query('offset') offset?: string, @Query('limit') limit?: string, @Query('customerId') customerId?: string) {
+    return this.billingService.listInvoices({ offset, limit, customerId });
+  }
+
+  // { customers: [{ id, name, branch, invoices, taxInvoices }] } - ตัวเลือก "เจ้าของงาน" ของหน้าใบวางบิล / ใบกำกับ (ผู้ใช้ 2026-11-30)
+  @Get('document-customers')
+  documentCustomers() {
+    return this.billingService.documentCustomers();
   }
 
   @Post('invoices')

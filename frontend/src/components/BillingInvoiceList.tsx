@@ -17,6 +17,7 @@ import {
 } from "@/lib/billing-api";
 import { displayDateToIso, formatDateDigitsCe, isoToDisplayDate, timestampToDisplayDate, todayIso } from "@/lib/date";
 import { DateInput } from "@/components/DateInput";
+import { OwnerFilter } from "@/components/OwnerFilter";
 import { InvoiceDueBadge } from "@/components/InvoiceDueBadge";
 import { computeTotals, effectiveWhtRate, formatMoney, jobsOfItems, round2, sortLinesByPlate, termsSummary, VAT_RATE } from "@/lib/invoice";
 import { downloadInvoicePdf, printInvoice } from "@/lib/invoice-print";
@@ -72,6 +73,10 @@ const refusedByServer = (err: unknown) => err instanceof ApiError && err.status 
 export function BillingInvoiceList({ reloadKey, onQueueChanged }: { reloadKey: number; onQueueChanged: () => void }) {
   const [list, setList] = useState<InvoiceList | null>(null);
   const [filter, setFilter] = useState<Filter>("ISSUED");
+  // กรองเจ้าของงาน (ผู้ใช้ 2026-11-30) - กรองฝั่ง server เพราะประวัติโหลดทีละหน้า
+  // ref = ค่าล่าสุดเสมอ: งานที่กดค้างไว้ (รับเงิน/ยกเลิก) ต้องโหลดรายการของตัวกรองปัจจุบัน และคำตอบของตัวกรองเก่าต้องทิ้ง
+  const [owner, setOwner] = useState("");
+  const ownerRef = useRef("");
   const [loadError, setLoadError] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
   // ประวัติที่โหลดไว้แล้วกี่ใบ - โหลดใหม่หลังรับเงิน/ยกเลิก/ออกบิลให้ได้เท่าที่เปิดดูอยู่ ไม่หดกลับเหลือหน้าแรก
@@ -109,14 +114,27 @@ export function BillingInvoiceList({ reloadKey, onQueueChanged }: { reloadKey: n
   }
 
   async function reload() {
+    const customerId = ownerRef.current;
     try {
-      const next = await billingApi.listInvoices({ limit: Math.max(HISTORY_PAGE, historyLoaded.current) });
+      const next = await billingApi.listInvoices({ limit: Math.max(HISTORY_PAGE, historyLoaded.current), customerId: customerId || undefined });
+      if (customerId !== ownerRef.current) return;
       historyLoaded.current = next.invoices.filter((i) => i.status !== "ISSUED").length;
       setList(next);
       setLoadError("");
     } catch (err) {
-      setLoadError(errorText(err, "โหลดรายการบิลไม่สำเร็จ"));
+      if (customerId === ownerRef.current) setLoadError(errorText(err, "โหลดรายการบิลไม่สำเร็จ"));
     }
+  }
+
+  async function chooseOwner(customerId: string) {
+    ownerRef.current = customerId;
+    historyLoaded.current = 0;
+    setOwner(customerId);
+    setAction(null); // ช่องกรอกที่เปิดค้างอาจเป็นของบิลที่หายจากตัวกรอง
+    setStaleError("");
+    setList(null); // ไม่แสดงบิลของรายเก่าใต้ชื่อรายใหม่ แม้โหลดไม่สำเร็จ
+    setLoadError("");
+    await reload();
   }
 
   useEffect(() => {
@@ -125,9 +143,11 @@ export function BillingInvoiceList({ reloadKey, onQueueChanged }: { reloadKey: n
   }, [reloadKey]);
 
   async function loadMore() {
+    const customerId = ownerRef.current;
     setLoadingMore(true);
     try {
-      const next = await billingApi.listInvoices({ offset: historyLoaded.current });
+      const next = await billingApi.listInvoices({ offset: historyLoaded.current, customerId: customerId || undefined });
+      if (customerId !== ownerRef.current) return;
       historyLoaded.current += next.invoices.length;
       setList((prev) => {
         if (!prev) return next;
@@ -137,7 +157,7 @@ export function BillingInvoiceList({ reloadKey, onQueueChanged }: { reloadKey: n
       });
       setLoadError("");
     } catch (err) {
-      setLoadError(errorText(err, "โหลดรายการบิลไม่สำเร็จ"));
+      if (customerId === ownerRef.current) setLoadError(errorText(err, "โหลดรายการบิลไม่สำเร็จ"));
     } finally {
       setLoadingMore(false);
     }
@@ -208,14 +228,17 @@ export function BillingInvoiceList({ reloadKey, onQueueChanged }: { reloadKey: n
       <div className="panel-head">
         <h2>บิลที่ออกแล้ว</h2>
         <span className="muted">
-          รอรับเงิน {outstanding.count} ใบ · {formatMoney(outstanding.total)} บาท
+          {list ? `รอรับเงิน ${outstanding.count} ใบ · ${formatMoney(outstanding.total)} บาท` : ""}
         </span>
+      </div>
+      <div style={{ padding: "0 22px 12px" }}>
+        <OwnerFilter kind="invoices" value={owner} onChange={chooseOwner} reloadKey={reloadKey} />
       </div>
       <div className="inspect-filter">
         {FILTERS.map(([key, text]) => (
           <button key={key} className={`filter-chip${filter === key ? " selected" : ""}`} onClick={() => setFilter(key)}>
             {text}
-            {key === "ISSUED" ? ` (${outstanding.count})` : ""}
+            {key === "ISSUED" && list ? ` (${outstanding.count})` : ""}
           </button>
         ))}
       </div>
@@ -227,7 +250,7 @@ export function BillingInvoiceList({ reloadKey, onQueueChanged }: { reloadKey: n
         !loadError && <LoadingState />
       ) : visible.length === 0 ? (
         <div className="empty-customers">
-          {invoices.length === 0 && !list.hasMore ? "ยังไม่มีบิลที่ออกจากระบบนี้" : filter === "ISSUED" ? "ไม่มีบิลรอรับเงิน" : "ไม่มีบิลในสถานะนี้"}
+          {invoices.length === 0 && !list.hasMore && !owner ? "ยังไม่มีบิลที่ออกจากระบบนี้" : filter === "ISSUED" ? "ไม่มีบิลรอรับเงิน" : "ไม่มีบิลในสถานะนี้"}
         </div>
       ) : (
         <div className="table-wrap">

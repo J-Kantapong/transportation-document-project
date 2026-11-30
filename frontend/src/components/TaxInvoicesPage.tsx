@@ -12,6 +12,7 @@ import { buildAccountingPackage, buildSalesTaxExcel } from "@/lib/accounting-bun
 import { downloadBlob } from "@/lib/pdf-export";
 import { TaxInvoiceIssueDialog, TaxInvoiceRemarkDialog } from "@/components/TaxInvoiceDialogs";
 import { TaxInvoiceTabs } from "@/components/TaxInvoiceTabs";
+import { OwnerFilter } from "@/components/OwnerFilter";
 import { Icon } from "@/components/Icon";
 import { LoadingState, Notice, PageHeader, Req } from "@/components/ui";
 import { InvoiceDueBadge, invoiceDueDays } from "@/components/InvoiceDueBadge";
@@ -31,6 +32,8 @@ export function TaxInvoicesPage() {
   // บิลรอรับเงินที่ออกใบกำกับได้ (บัญชีบริษัท + มี VAT) - เลือกจากรายการแล้วออกใบกำกับจากบิลนั้นตรง ๆ (ผู้ใช้ 2026-10-06)
   const [waiting, setWaiting] = useState<Invoice[] | null>(null);
   const [issuing, setIssuing] = useState<Invoice | null>(null);
+  // กรองเจ้าของงาน (ผู้ใช้ 2026-11-30): ทั้งบิลรอออกใบกำกับและใบกำกับของเดือน - Excel / ชุดส่งบัญชียังเป็นทั้งเดือนทุกลูกค้าเสมอ
+  const [owner, setOwner] = useState("");
   const [packing, setPacking] = useState(""); // ข้อความความคืบหน้าตอนสร้างชุดส่งบัญชี (ว่าง = ไม่ได้ทำ)
 
   async function reload(m = month) {
@@ -72,7 +75,9 @@ export function TaxInvoicesPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [month]);
 
-  const active = (rows ?? []).filter((r) => r.status === "ISSUED");
+  const shown = (rows ?? []).filter((r) => !owner || r.customerId === owner);
+  const shownWaiting = (waiting ?? []).filter((i) => !owner || i.customerId === owner);
+  const active = shown.filter((r) => r.status === "ISSUED");
   const sum = (f: (r: TaxInvoice) => number) => round2(active.reduce((s, r) => s + f(r), 0));
 
   // Excel รายงานภาษีขาย (ชุดเดียวกับในชุดส่งบัญชี: + ค่าธรรมเนียมทดรองจ่าย ยอดหัก ณ ที่จ่าย แถวรวม และชีท 50 ทวิ)
@@ -127,17 +132,21 @@ export function TaxInvoicesPage() {
       <Notice tone="success">{notice}</Notice>
       <Notice tone="error">{error}</Notice>
 
-      {series?.enabled && waiting && waiting.length > 0 && (
+      <div style={{ marginTop: 12 }}>
+        <OwnerFilter kind="any" value={owner} onChange={setOwner} reloadKey={waiting} />
+      </div>
+
+      {series?.enabled && shownWaiting.length > 0 && (
         <section className="panel" style={{ marginTop: 12 }}>
           <div className="panel-head">
             <h2>บิลรอรับเงิน - ออกใบกำกับได้</h2>
             <span className="muted">
-              {waiting.length} ใบ · {formatMoney(round2(waiting.reduce((s, i) => s + i.netTotal, 0)))} บาท
+              {shownWaiting.length} ใบ · {formatMoney(round2(shownWaiting.reduce((s, i) => s + i.netTotal, 0)))} บาท
             </span>
           </div>
           <div style={{ display: "grid" }}>
             {/* บิลที่เลยวันคาดรับเงินขึ้นก่อน (ผู้ใช้ 2026-11-01: ป้ายเดียวกับหน้าวางบิล) แล้วค่อยเรียงตามเดิม */}
-            {[...waiting]
+            {[...shownWaiting]
               .map((i, idx) => ({ i, idx, days: invoiceDueDays(i.dueDate, todayIso()) }))
               .sort((a, b) => Number(b.days !== null && b.days < 0) - Number(a.days !== null && a.days < 0) || a.idx - b.idx)
               .map(({ i }) => (
@@ -178,20 +187,23 @@ export function TaxInvoicesPage() {
             </button>
           </div>
         </div>
-        {rows && rows.length > 0 && (
+        {shown.length > 0 && (
           <p className="muted" style={{ padding: "0 23px" }}>
             ใช้อยู่ {active.length} ใบ · มูลค่า {formatMoney(sum((r) => r.serviceTotal + r.goodsTotal))} · VAT {formatMoney(sum((r) => r.vatAmount))} · ยกเลิก{" "}
-            {rows.length - active.length} ใบ
+            {shown.length - active.length} ใบ
           </p>
+        )}
+        {owner && !!rows?.length && (
+          <p className="muted" style={{ padding: "0 23px" }}>ตัวกรองเจ้าของงานมีผลเฉพาะรายการบนจอ - Excel และชุดส่งบัญชีเป็นใบกำกับทั้งเดือนของทุกลูกค้าเสมอ</p>
         )}
         {!rows ? (
           !error && <LoadingState />
-        ) : rows.length === 0 ? (
-          <div className="empty-customers">ไม่มีใบกำกับในเดือนนี้</div>
+        ) : shown.length === 0 ? (
+          <div className="empty-customers">{owner && rows.length > 0 ? "เจ้าของงานรายนี้ไม่มีใบกำกับในเดือนนี้" : "ไม่มีใบกำกับในเดือนนี้"}</div>
         ) : (
           // รายการแบบแถวสั้นไม่มีตารางกว้าง (ผู้ใช้ไม่ชอบเลื่อนข้าง) - แถวละ 3 บรรทัด: เลข/วันที่/ลูกค้า, ยอด, ปุ่ม
           <div style={{ display: "grid" }}>
-            {rows.map((r) => {
+            {shown.map((r) => {
               const cancelled = r.status === "CANCELLED";
               return (
                 <div key={r.id} style={{ padding: "10px 23px", borderTop: "1px solid #f0f2f6", color: cancelled ? "#5f6b80" : undefined }}>

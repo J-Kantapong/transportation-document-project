@@ -389,6 +389,19 @@ describe('BillingService.listInvoices', () => {
     expect(findMany).toHaveBeenCalledTimes(1);
     expect(findMany.mock.calls[0][0]).toMatchObject({ skip: 200, take: 201 });
   });
+
+  it('กรองเจ้าของงาน: บิลรอรับเงิน ประวัติ และยอดรอรับเงิน ใช้เงื่อนไขลูกค้ารายเดียวกัน', async () => {
+    const aggregate = vi.fn().mockResolvedValue({ _count: { _all: 0 }, _sum: { netTotal: null } });
+    const findMany = vi.fn().mockResolvedValue([]);
+    const prisma: Record<string, unknown> = { invoice: { findMany, aggregate }, auditLog: { groupBy: vi.fn() } };
+    prisma.$transaction = vi.fn(async (fn: (tx: unknown) => unknown) => fn(prisma));
+    await new BillingService(prisma as unknown as PrismaService).listInvoices({ customerId: 'c1' });
+    expect(findMany.mock.calls.map(([a]) => a.where)).toEqual([
+      { status: 'ISSUED', customerId: 'c1' },
+      { status: { not: 'ISSUED' }, customerId: 'c1' },
+    ]);
+    expect(aggregate.mock.calls[0][0].where).toEqual({ status: 'ISSUED', customerId: 'c1' });
+  });
 });
 
 describe('BillingService.markPaid / voidInvoice', () => {
