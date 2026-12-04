@@ -11,6 +11,8 @@ import { toast } from "@/lib/toast";
 import { confirmDates } from "@/lib/date-check";
 import { SupplierRouteHint } from "@/components/SupplierRouteHint";
 import { TransferReceiptAttachButton, TransferReceiptCell } from "@/components/TransferNoticeReceipts";
+import { PageTabs } from "@/components/PageTabs";
+import { transferNoticeTabs } from "@/components/AfterTransferPage";
 
 // งานแจ้งย้าย (จดต่างจังหวัด) ต้องแนบใบเสร็จแจ้งย้ายก่อนติ๊กดำเนินการแล้ว (ผู้ใช้ 2026-10-08) - backend บังคับเหมือนกัน
 const receiptMissing = (v: TransferNoticeVehicle) => !!v.receiptRequired && !v.transferReceipt;
@@ -314,7 +316,14 @@ export default function TransferNoticePage() {
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [detail, setDetail] = useState<TransferNoticeVehicle | null>(null);
 
+  // จำนวนรอเลือก จดต่อ / ส่งคืนลูกค้า (ผู้ใช้ 2026-12-02) แสดงบนแท็บที่ 2 - โหลดไม่ได้ก็แค่ไม่แสดงตัวเลข
+  const [afterTransferCount, setAfterTransferCount] = useState<number | null>(null);
+
   async function loadPending() {
+    void api
+      .listAfterTransfer()
+      .then((d) => setAfterTransferCount(d.pending.length))
+      .catch(() => setAfterTransferCount(null));
     setPendingLoading(true);
     setPendingError("");
     try {
@@ -608,6 +617,7 @@ export default function TransferNoticePage() {
   return (
     <section className="content">
       <PageHeader back={{ href: "/registration/new-vehicle", label: "จดทะเบียนรถใหม่" }} title="แจ้งย้าย/ตัดบัญชี" titleFocus />
+      <PageTabs label="ขั้นตอนแจ้งย้าย" tabs={transferNoticeTabs("notice", afterTransferCount)} />
 
       <div className="panel" style={{ marginBottom: 24 }}>
         <div className="panel-head">

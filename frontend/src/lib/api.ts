@@ -636,6 +636,25 @@ export interface VehicleEditWarning {
   taxPreview?: { old: number | null; new: number | null; reason: string | null };
 }
 
+// รถแจ้งย้ายที่ทำขั้น 2 เสร็จแล้ว รอเลือก จดต่อ / ส่งคืนลูกค้าจดเอง (ผู้ใช้ 2026-12-02) - backend/src/vehicles/after-transfer.service.ts
+export interface AfterTransferVehicle {
+  id: string;
+  chassis: string;
+  engine: string | null;
+  body: string | null;
+  brandName: string;
+  customerName: string;
+  registrationProvince: string | null;
+  viaSupplier: boolean; // จดต่อ = ส่งซับ (จังหวัดอื่นนอกจาก กทม. / สมุทรปราการ)
+  date: string;
+  transferCompletedDate: string | null;
+  transferBillCost: number | null; // ส่วนของคันนี้ในใบเสร็จแจ้งย้าย
+  hasTransferReceipt: boolean;
+  transferReceiptWaivedReason: string | null;
+  returnedToCustomerDate: string | null;
+  returnedToCustomerNote: string | null;
+}
+
 export interface InspectionVehicle {
   id: string;
   date: string;
@@ -1069,6 +1088,12 @@ export const api = {
       { method: 'PATCH', body: JSON.stringify(data) },
     ),
 
+  // หลังแจ้งย้าย: จดต่อ / ส่งคืนลูกค้าจดเอง (ผู้ใช้ 2026-12-02) - แท็บ "แจ้งย้ายแล้ว รอเลือก" ของหน้าแจ้งย้าย
+  listAfterTransfer: () => request<{ pending: AfterTransferVehicle[]; returned: AfterTransferVehicle[] }>('/api/vehicles/transfer-notice/after-transfer'),
+  chooseAfterTransfer: (data: { vehicleIds: string[]; decision: 'CONTINUE' | 'RETURN'; date?: string; note?: string }) =>
+    request<{ count: number; decision: string }>('/api/vehicles/transfer-notice/after-transfer', { method: 'POST', body: JSON.stringify(data) }),
+  undoAfterTransfer: (id: string, remark: string) =>
+    request<{ id: string }>(`/api/vehicles/${encodeURIComponent(id)}/after-transfer/undo`, { method: 'POST', body: JSON.stringify({ remark }) }),
   listPendingInspectionSend: () => request<{ vehicles: InspectionVehicle[] }>('/api/vehicles/inspection/pending-send'),
   listPendingInspectionResult: () => request<{ vehicles: InspectionVehicle[] }>('/api/vehicles/inspection/pending-result'),
   listRecentlyCompletedInspection: () => request<{ vehicles: InspectionVehicle[] }>('/api/vehicles/inspection/completed'),

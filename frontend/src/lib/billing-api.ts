@@ -328,6 +328,8 @@ export interface BillingVehicle {
   urgent: boolean; // การยื่นล่าสุดเป็นงานด่วน
   otherProvince: boolean; // ขอใช้ = จังหวัดที่จดทะเบียน ≠ จังหวัดเจ้าของรถ
   transferNotice: boolean; // แจ้งย้าย = จดต่างจังหวัด ไม่ใช่กรุงเทพฯ (ต่างจาก otherProvince)
+  // ส่งคืนลูกค้าจดเองหลังแจ้งย้าย (ผู้ใช้ 2026-12-02): ใบเสร็จจดทะเบียน 0 + ใบเสร็จแจ้งย้าย, ค่าบริการ = ราคาแจ้งย้ายของลูกค้า (suggestedServiceFee)
+  returnedToCustomer?: boolean;
   plateSwap: BillingPlateSwap | null; // รถคันนี้เป็นรถใหม่ของงานสลับเลข (null = ไม่ใช่)
   // ส่วนของรถคันนี้ในใบเสร็จแจ้งย้าย ขั้น 2 (ผู้ใช้ 2026-10-08) - ระบบบวกเข้าค่าธรรมเนียมของบิลเองตอนออกบิล · null = ไม่มี
   transferReceiptAmount?: number | null;
