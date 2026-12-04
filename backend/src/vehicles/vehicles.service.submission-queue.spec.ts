@@ -80,14 +80,28 @@ describe('VehiclesService - คิวยื่นเอกสาร ณ วั�
   it('รถที่ส่งซับจดต่างจังหวัดอยู่ในคิวโดยไม่มีผลตรวจ ส่วนรถกรุงเทพฯ ที่ยังไม่ตรวจไม่อยู่', async () => {
     const notInspected = { inspectionSentDate: null, inspectionResult: null, inspectionResultDate: null, transferCompletedDate: day('2026-06-01') };
     const { service, findMany } = setup([
-      vehicleRow({ id: 'supplier', chassis: 'CH2', registrationProvince: 'เชียงใหม่', ...notInspected }),
+      vehicleRow({ id: 'supplier', chassis: 'CH2', registrationProvince: 'เชียงใหม่', afterTransfer: 'CONTINUE', ...notInspected }),
       vehicleRow({ id: 'bangkok', chassis: 'CH3', ...notInspected }),
     ]);
     const queue = await service.findSubmissionQueue('2026-06-10');
     expect(queue.map((v) => v.id)).toEqual(['supplier']);
     expect(findMany.mock.calls[0][0].where.AND[0].OR[1]).toEqual({
       AND: [{ registrationProvince: { not: null } }, { registrationProvince: { notIn: ['กรุงเทพมหานคร', 'สมุทรปราการ'] } }],
+      afterTransfer: 'CONTINUE',
     });
+  });
+
+  // ผู้ใช้ 2026-12-02: แจ้งย้ายแล้วต้องเลือกจดต่อก่อน - ยังไม่เลือก / ส่งคืนลูกค้า = ไม่อยู่ในคิว และค้นเลขตัวถังบอกเหตุผล
+  it('รถส่งซับที่ยังไม่เลือกจดต่อ หรือส่งคืนลูกค้าแล้ว ยื่นไม่ได้', async () => {
+    const notInspected = { inspectionSentDate: null, inspectionResult: null, inspectionResultDate: null, transferCompletedDate: day('2026-06-01') };
+    const { service } = setup([
+      vehicleRow({ id: 'waiting', chassis: 'CH2', registrationProvince: 'เชียงใหม่', afterTransfer: null, ...notInspected }),
+      vehicleRow({ id: 'returned', chassis: 'CH4', registrationProvince: 'เชียงใหม่', afterTransfer: 'RETURN', ...notInspected }),
+    ]);
+    await expect(service.findSubmissionQueue('2026-06-10')).resolves.toEqual([]);
+    const { blocked } = await service.lookupByChassis(['CH2', 'CH4'], '2026-06-10');
+    expect(blocked.find((b) => b.chassis === 'CH2')?.reason).toContain('ยังไม่ได้เลือก');
+    expect(blocked.find((b) => b.chassis === 'CH4')?.reason).toContain('ส่งคืนลูกค้า');
   });
 
   it('ค้นเลขตัวถัง: บอกเหตุผลตามวันที่ยื่นที่ส่งมา', async () => {

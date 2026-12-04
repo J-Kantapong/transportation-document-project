@@ -9,6 +9,7 @@
 
 import type { Prisma } from '../generated/prisma/client.js';
 import { isSupplierProvince } from './supplier-route.js';
+import { afterTransferBlockReason } from '../vehicles/after-transfer.js';
 
 export const INSPECTION_VALID_DAYS = 90;
 
@@ -20,6 +21,9 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 export interface SubmissionEligibilityInput {
   // จังหวัดที่จด - จังหวัดที่ส่งซับจด (ดู supplier-route.ts) ไม่ต้องตรวจรถกับออฟฟิศ: แจ้งย้ายเสร็จแล้วส่งซับได้เลย
   registrationProvince?: string | null;
+  // หลังแจ้งย้าย: จดต่อ / ส่งคืนลูกค้า (ผู้ใช้ 2026-12-02, vehicles/after-transfer.ts) - รถแจ้งย้ายต้องเป็น CONTINUE จึงยื่นได้
+  // ไม่ส่งมา (undefined) = ผู้เรียกเก่าที่ไม่ได้อ่านช่องนี้ - ถือว่าจดต่อ
+  afterTransfer?: string | null;
   transferCompletedDate?: Date | null;
   transferDone: boolean;
   inspectionSentDate: Date | null;
@@ -58,6 +62,10 @@ export function getSubmitBlockReason(vehicle: SubmissionEligibilityInput, submit
   }
   if (!vehicle.transferDone) {
     return 'ยังไม่ผ่านขั้นตอนแจ้งย้าย/ตัดบัญชี';
+  }
+  if (vehicle.afterTransfer !== undefined) {
+    const choiceBlock = afterTransferBlockReason(vehicle);
+    if (choiceBlock) return choiceBlock;
   }
   if (vehicle.plateSwap && !vehicle.plateSwap.returnedDate && vehicle.plateSwap.vehicleClass !== 'MOTO') {
     return PLATE_SWAP_PENDING_REASON;

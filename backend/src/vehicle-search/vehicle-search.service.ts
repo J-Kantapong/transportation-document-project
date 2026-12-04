@@ -98,6 +98,8 @@ export class VehicleSearchService {
         registrationProvince: true,
         transferDone: true,
         transferCompletedDate: true,
+        afterTransfer: true,
+        returnedToCustomerDate: true,
         inspectionSentDate: true,
         inspectionResult: true,
         inspectionResultDate: true,

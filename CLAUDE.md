@@ -26,7 +26,7 @@ The detailed product state, API contracts and user decisions live in `docs/claud
 | File in `docs/claude/` | Covers |
 |---|---|
 | `vehicle-entry.md` | Step 1 entry (single / batch), 14 vehicle types and the motorcycle rule, owner type / finance / owner names, soft delete + restore, saved-vehicle list, CC range check, wrong-data warnings |
-| `transfer-notice-supplier.md` | Step 2 แจ้งย้าย receipt (required, split, waive) and its share on the bill; supplier route for provinces other than กรุงเทพมหานคร / สมุทรปราการ, `SupplierProvinceRate` |
+| `transfer-notice-supplier.md` | Step 2 แจ้งย้าย receipt (required, split, waive) and its share on the bill; after step 2 choose จดต่อ / ส่งคืนลูกค้าจดเอง; supplier route for provinces other than กรุงเทพมหานคร / สมุทรปราการ, `SupplierProvinceRate` |
 | `submit-documents.md` | Step 4: the 4-URL submit flow, cancelling a PENDING submission |
 | `receipts.md` | Step 5: duplicate-upload hash, background AI reading, receipt date vs received date, receipt-fields correction, CC from the receipt |
 | `receive-plate-book.md` | Steps 6-7: photo attach without AI, ใบยื่น cards, filters, print |

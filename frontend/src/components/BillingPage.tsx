@@ -85,6 +85,9 @@ const sameIds =(a: string[], b: string[]) => a.length === b.length && a.every((i
 // งานอื่นๆ ระบุด้วย "ประเภท:id" (id ของแต่ละตารางงานซ้ำกันข้ามประเภทได้ในทางทฤษฎี)
 const jobKey = (j: Pick<OtherJob, "type" | "id">) => `${j.type}:${j.id}`;
 
+// ข้อความต่อท้ายบนบิลของรถที่ส่งคืนลูกค้าจดเอง (ผู้ใช้ 2026-12-02) - บรรทัดบนหน้าบิลแยกจากงานจดทะเบียนเต็ม
+const RETURNED_LABEL = "(แจ้งย้าย ลูกค้าจดเอง)";
+
 const newRow = (v: BillingVehicle): RowState => {
   const receiptText = v.receiptAmount === null ? "" : formatMoney(v.receiptAmount);
   const rateId = v.suggestedRateId ?? CUSTOM_RATE;
@@ -93,7 +96,8 @@ const newRow = (v: BillingVehicle): RowState => {
     receiptText,
     rateId,
     addOnIds: v.suggestedAddOnIds,
-    customText: "",
+    // ส่งคืนลูกค้าจดเอง: ไม่ใช้ราคาจดทะเบียน - ยอดกำหนดเอง = ราคาแจ้งย้ายของลูกค้าที่ระบบเสนอ (เช่น Lexus 95)
+    customText: v.returnedToCustomer && v.suggestedServiceFee !== null ? formatMoney(v.suggestedServiceFee) : "",
     label: "",
     deduct: false,
     receiptChecked: false,
@@ -403,6 +407,7 @@ export function BillingPage() {
     const mismatch = receiptMismatchOf(v);
     if (mismatch) return `${mismatch} - กด แก้ ${receiptSaysOf(v) ? 'แล้วกด "ใช้ตามใบเสร็จ"' : "ตรวจกับใบเสร็จจริง"}`;
     if (serviceFeeOf(v) !== null) return null;
+    if (v.returnedToCustomer && row.rateId === CUSTOM_RATE) return "ส่งคืนลูกค้าจดเอง - ลูกค้ายังไม่มีราคาแจ้งย้าย กด แก้ แล้วพิมพ์ค่าบริการ";
     if (row.rateId === CUSTOM_RATE) return `ไม่มีราคาที่ตรงกับรถคันนี้${v.cc === null ? " (ไม่มีข้อมูล cc)" : ""} - กด แก้ แล้วเลือกราคา`;
     return "ราคาไม่ถูกต้อง (ใบเสร็จแพงกว่าราคาเหมารวม?) - กด แก้ แล้วตรวจ";
   };
@@ -413,6 +418,7 @@ export function BillingPage() {
   const multipleBaseRates = new Set(selected.map((v) => rows[v.id]?.rateId).filter((id) => id && id !== CUSTOM_RATE)).size > 1;
   const labelOf = (v: BillingVehicle) => {
     const row = rows[v.id];
+    if (row && v.returnedToCustomer && row.rateId === CUSTOM_RATE) return RETURNED_LABEL;
     if (!row || row.rateId === CUSTOM_RATE) return "";
     return autoServiceLabel(rateById.get(row.rateId), addOnsOf(row), jobLabel, multipleBaseRates);
   };
@@ -827,6 +833,14 @@ export function BillingPage() {
                           />
                           <span style={{ wordBreak: "break-all" }}>
                             {v.chassis}
+                            {v.returnedToCustomer && (
+                              <span
+                                style={{ marginLeft: 6, fontSize: 12, background: "#eef2f8", color: "#34415a", borderRadius: 6, padding: "1px 6px", whiteSpace: "nowrap" }}
+                                title="แจ้งย้ายแล้วส่งคืนลูกค้าไปจดเอง - คิดใบเสร็จแจ้งย้าย + ค่าแจ้งย้ายของลูกค้า"
+                              >
+                                ส่งคืนลูกค้าจดเอง
+                              </span>
+                            )}
                             {fixedIds.has(v.id) && (
                               <span style={{ marginLeft: 6, fontSize: 12, background: "#e3f5e9", color: "#1e6b3a", borderRadius: 6, padding: "1px 6px", whiteSpace: "nowrap" }}>
                                 <Icon name="tick" /> แก้ไขเรียบร้อย

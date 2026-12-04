@@ -2,6 +2,7 @@ import { BadRequestException, ConflictException, ForbiddenException, Injectable,
 import { writeAudit } from '../audit/audit-log.js';
 import { currentUser } from '../auth/request-context.js';
 import { PLATE_OPTION_SELECT, plateNotRequired, type PlateOptionFields } from '../vehicles/plate-requirement.js';
+import { isReturnedToCustomer, RETURN_DELIVERY_DETAIL, RETURN_JOB_LABEL } from '../vehicles/after-transfer.js';
 import {
   assertVehicleInScope,
   currentDeliveryScope,
@@ -28,7 +29,12 @@ export type DeliveryKind =
 
 // ชนิดงานที่หน้า Delivery ส่งมาได้ (คันที่ติ๊กได้)
 const DELIVERABLE_KINDS: DeliveryKind[] = ['FULL', 'NO_PLATE', 'PLATE_ONLY'];
-const SLIP_LIMIT = 500; // รายงานส่งงานแสดงได้ครั้งละกี่ใบ (ใบล่าสุดก่อน)
+const SLIP_LIMIT = 500;
+
+// แถวในใบที่เป็นการส่งครั้งแรกของรถคันนั้น (ส่งเล่ม หรือส่งเอกสารแจ้งย้ายคืนลูกค้า - ผู้ใช้ 2026-12-02) = ล็อกตามบิล / ยกเลิกแล้วล้างวันส่งงาน
+// รถที่ส่งคืนลูกค้าจดเอง (after-transfer.ts) ไม่มีเล่มให้ส่ง แถวจึง book = false แต่ jobDetail = RETURN_DELIVERY_DETAIL
+const firstDelivery = (i: { book: boolean; vehicleId: string | null; jobDetail: string | null }) =>
+  i.book || (!!i.vehicleId && i.jobDetail === RETURN_DELIVERY_DETAIL); // รายงานส่งงานแสดงได้ครั้งละกี่ใบ (ใบล่าสุดก่อน)
 
 const NOT_VOID = { invoice: { status: { not: 'VOID' } } };
 // เงื่อนไขของ updateMany: รถยังไม่อยู่ในบิลที่ใช้อยู่ - กันแก้/ยกเลิกใบส่งเล่มพร้อมกับที่บัญชีออกบิล (พบ 2026-09-27)
@@ -228,6 +234,7 @@ interface Deliverable {
   plateDeliveredDate: Date | null;
   deliveryNote: string | null;
   plateNotRequired?: boolean; // รถจดใหม่ที่ไม่ซื้อป้าย - ดู deliveryKind()
+  returnedToCustomer?: boolean; // ส่งคืนลูกค้าจดเองหลังแจ้งย้าย (ผู้ใช้ 2026-12-02) - ส่งเอกสารแจ้งย้ายแทนเล่ม/ป้าย
   // พร้อมส่งครั้งแรกไหม - รถจดใหม่: การยื่นล่าสุดได้ใบเสร็จ + รับเล่มแล้ว / สลับเลข: รับใบเสร็จ (returnedDate) + รับเล่มแล้ว
   // งานอื่น: ใบเสร็จกลับแล้ว (คัดป้าย + ป้าย, ต่อภาษี + ชำระแล้ว)
   readyForFirstDelivery: boolean;
@@ -369,6 +376,8 @@ export class DeliveryService {
         OR: [
           { deliveredDate: null, bookReceivedDate: { not: null }, documentSubmissions: { some: { status: 'RECEIPT_RECEIVED' } } },
           { deliveredDate: { not: null }, plateDeliveredDate: null },
+          // ส่งคืนลูกค้าจดเอง (ผู้ใช้ 2026-12-02): ส่งเอกสารแจ้งย้ายคืนในใบ DL แล้วจึงวางบิล
+          { deliveredDate: null, afterTransfer: 'RETURN' },
         ],
         deletedAt: null,
         ...vehicleTypeWhere(currentDeliveryScope()),
@@ -378,7 +387,7 @@ export class DeliveryService {
     });
     // some(RECEIPT_RECEIVED) ยังนับรถที่เคยได้ใบเสร็จแล้วยื่นใหม่ค้าง PENDING - เอาเฉพาะที่การยื่นล่าสุดได้ใบเสร็จจริง
     const vehicleRows = vehicles
-      .filter((v) => v.deliveredDate || v.documentSubmissions[0]?.status === 'RECEIPT_RECEIVED')
+      .filter((v) => v.deliveredDate || isReturnedToCustomer(v) || v.documentSubmissions[0]?.status === 'RECEIPT_RECEIVED')
       .map((v) => this.mapRow(v))
       // รถที่ไม่ซื้อป้าย ส่งเล่มแล้ว = จบ ไม่ค้างคิวรอป้าย (ผู้ใช้ 2026-11-18)
       .filter((r) => r.kind !== 'DONE');
@@ -502,8 +511,10 @@ export class DeliveryService {
       plateReceivedDate: v.plateReceivedDate,
       plateDeliveredDate: v.plateDeliveredDate,
       deliveryNote: v.deliveryNote,
-      plateNotRequired: plateNotRequired(v.documentSubmissions[0]),
-      readyForFirstDelivery: !!v.bookReceivedDate && v.documentSubmissions[0]?.status === 'RECEIPT_RECEIVED',
+      // ส่งคืนลูกค้าจดเอง: ไม่มีเล่ม/ป้าย ส่งเอกสารแจ้งย้ายครั้งเดียวจบ (ผู้ใช้ 2026-12-02)
+      plateNotRequired: isReturnedToCustomer(v) || plateNotRequired(v.documentSubmissions[0]),
+      readyForFirstDelivery: isReturnedToCustomer(v) || (!!v.bookReceivedDate && v.documentSubmissions[0]?.status === 'RECEIPT_RECEIVED'),
+      returnedToCustomer: isReturnedToCustomer(v),
       jobType: null,
       jobDetail: null,
       notReadyReason: null,
@@ -613,12 +624,13 @@ export class DeliveryService {
                   // งานอื่นๆ (ผู้ใช้ 2026-10-08): ชี้ด้วยประเภท + id และเก็บชื่องานไว้พิมพ์บนใบ
                   jobType: i.jobType,
                   jobId: i.jobType ? i.id : null,
-                  jobDetail: i.jobDetail,
+                  // ส่งคืนลูกค้าจดเอง: เก็บชื่องานไว้พิมพ์ และใช้แยกแถวนี้ออกจากใบส่งป้ายตามทีหลัง (firstDelivery)
+                  jobDetail: i.returnedToCustomer ? RETURN_DELIVERY_DETAIL : i.jobDetail,
                   // ผู้ใช้ 2026-09-30: ใบส่งงานบอกว่าส่งใบเสร็จไปด้วย (แสดงเป็นวงกลม) - ส่งพร้อมเล่มครั้งแรก
                   // ใบส่งป้ายตามทีหลังไม่มีใบเสร็จ ใบระหว่าง 2026-09-26 ถึง 2026-09-30 ยังเป็น false
                   receipt: kind !== 'PLATE_ONLY',
                   // งานอื่นไม่มีเล่ม ป้ายมีเฉพาะคัดแผ่นป้าย (ส่งพร้อมใบเสร็จครั้งเดียว)
-                  book: kind !== 'PLATE_ONLY' && !i.jobType,
+                  book: kind !== 'PLATE_ONLY' && !i.jobType && !i.returnedToCustomer,
                   plate: i.jobType ? i.jobType === 'PLATE_COPY' : kind !== 'NO_PLATE',
                   chassis: i.chassis,
                   brandName: i.brandName,
@@ -860,11 +872,11 @@ export class DeliveryService {
       // บิลเก็บเฉพาะวันส่งเล่ม - ใบส่งป้ายตามทีหลังของรถที่วางบิลแล้วเปลี่ยนวันที่ได้ (ผู้ใช้ 2026-09-27)
       // งานสลับเลขยังไม่เข้าระบบวางบิล (i.vehicle เป็น null) จึงไม่มีล็อกฝั่งบิล
       const invoiceNo = i.vehicle?.invoiceLines[0]?.invoice.invoiceNo;
-      const lockedByInvoice = dateChanged && i.book;
+      const lockedByInvoice = dateChanged && firstDelivery(i);
       if (lockedByInvoice && invoiceNo) throw bad(`รถ ${i.chassis} วางบิลแล้ว (${invoiceNo}) เปลี่ยนวันที่ส่งไม่ได้ - แก้ได้เฉพาะชื่อผู้รับ ${BILLED_FIX}`);
       if (lockedByInvoice && i.vehicle?.billingClosedAt) throw bad(CLOSED_OUTSIDE(i.chassis, 'เปลี่ยนวันที่ส่ง'));
       const data: { deliveredDate?: Date; deliveryRecipient?: string; plateDeliveredDate?: Date; deliveryNote?: string } = {};
-      if (i.book) {
+      if (firstDelivery(i)) {
         // ใบนี้ส่งเล่ม - ถ้าส่งป้ายตามไปทีหลังแล้ว วันที่ใหม่ต้องไม่หลังวันส่งป้าย
         if (!i.plate && v.plateDeliveredDate && date > v.plateDeliveredDate) {
           throw bad(`รถ ${i.chassis} ส่งป้ายไปแล้วเมื่อ ${dmy(v.plateDeliveredDate)} วันที่ส่งเล่มต้องไม่หลังวันนั้น`);
@@ -891,7 +903,7 @@ export class DeliveryService {
       if (data.plateDeliveredDate && isoDay(v.plateDeliveredDate) !== isoDay(data.plateDeliveredDate)) {
         changes.plateDeliveredDate = { from: isoDay(v.plateDeliveredDate), to: isoDay(data.plateDeliveredDate) };
       }
-      if (!i.book && slip.recipient !== recipient) changes['deliverySlip.recipient'] = { from: slip.recipient, to: recipient };
+      if (!firstDelivery(i) && slip.recipient !== recipient) changes['deliverySlip.recipient'] = { from: slip.recipient, to: recipient };
       writes.push(async (tx) => {
         const note = `แก้ใบส่งงาน ${slipNoLabel(slip.slipNo)}: ${remark}`;
         if (source === 'PLATE_SWAP') {
@@ -988,8 +1000,8 @@ export class DeliveryService {
       // ล็อกเฉพาะรายการส่งเล่ม (บิลเก็บวันส่งเล่ม) - ใบส่งป้ายตามทีหลังยกเลิกได้แม้วางบิลแล้ว (ผู้ใช้ 2026-09-27)
       // งานสลับเลขยังไม่เข้าระบบวางบิล (i.vehicle เป็น null) จึงไม่มีล็อกฝั่งบิล
       const invoiceNo = i.vehicle?.invoiceLines[0]?.invoice.invoiceNo;
-      if (i.book && invoiceNo) throw bad(`รถ ${i.chassis} วางบิลแล้ว (${invoiceNo}) ยกเลิกการส่งไม่ได้ ${BILLED_FIX}`);
-      if (i.book && i.vehicle?.billingClosedAt) throw bad(CLOSED_OUTSIDE(i.chassis, 'ยกเลิกการส่ง'));
+      if (firstDelivery(i) && invoiceNo) throw bad(`รถ ${i.chassis} วางบิลแล้ว (${invoiceNo}) ยกเลิกการส่งไม่ได้ ${BILLED_FIX}`);
+      if (firstDelivery(i) && i.vehicle?.billingClosedAt) throw bad(CLOSED_OUTSIDE(i.chassis, 'ยกเลิกการส่ง'));
       const source: DeliverySource = i.plateSwapId ? 'PLATE_SWAP' : 'VEHICLE';
       const targetId = i.plateSwapId ?? i.vehicleId ?? '';
       const v = byId.get(itemKey(source, targetId));
@@ -997,7 +1009,7 @@ export class DeliveryService {
       const changes: Record<string, { from: string | null; to: string | null }> = {
         'deliverySlip.cancelled': { from: `${slipNoLabel(slip.slipNo)} ${dmy(slip.date)} ผู้รับ ${slip.recipient}`, to: 'ยกเลิกการส่ง' },
       };
-      if (i.book) {
+      if (firstDelivery(i)) {
         const plate = laterPlate.find((p) => (i.plateSwapId ? p.plateSwapId === i.plateSwapId : p.vehicleId === i.vehicleId));
         if (plate) throw bad(`รถ ${i.chassis} ส่งป้ายตามไปแล้วในใบ ${slipNoLabel(plate.slip.slipNo)} ต้องยกเลิกใบนั้นก่อน`);
         if (v.deliveredDate) changes.deliveredDate = { from: isoDay(v.deliveredDate), to: null };
@@ -1183,6 +1195,8 @@ export class DeliveryService {
     deliveryRecipient: string | null;
     deliveryNote: string | null;
     bookReceivedDate: Date | null;
+    afterTransfer?: string | null;
+    returnedToCustomerDate?: Date | null;
     customer: { id: string; name: string; company: string | null; branch?: string | null };
     brand: { name: string };
     documentSubmissions: Array<{ status: string; receiptNo: string | null; submitDate: Date; urgent: boolean; createdAt: Date; receiptReceivedDate?: Date | null } & PlateOptionFields>;
@@ -1192,19 +1206,24 @@ export class DeliveryService {
     const bookSlip = v.deliveredDate ? v.deliverySlipItems[0]?.slip : undefined;
     const sub = v.documentSubmissions[0];
     // ไม่ซื้อป้าย และไม่ได้แนบรูปป้ายไว้ = ไม่มีป้ายให้รับ/ส่ง (ผู้ใช้ 2026-11-18) - หน้าเว็บแสดง "ไม่ซื้อป้าย" แทน "รอป้าย"
-    const noPlate = plateNotRequired(sub) && !v.plateReceivedDate;
+    const returned = isReturnedToCustomer(v); // ส่งคืนลูกค้าจดเอง (ผู้ใช้ 2026-12-02): ไม่มีป้าย/เล่ม พร้อมส่งตั้งแต่วันที่ส่งคืน
+    const noPlate = returned || (plateNotRequired(sub) && !v.plateReceivedDate);
     // พร้อมส่งตั้งแต่ (ผู้ใช้ 2026-10-08 ตัวช่วยกันลืม): ส่งเล่ม = วันที่ได้ครบทั้งใบเสร็จและเล่ม / ส่งป้ายตามหลัง = วันที่รับป้าย
     const readySince = v.deliveredDate
       ? v.plateDeliveredDate
         ? null
         : v.plateReceivedDate
-      : v.bookReceivedDate && sub?.status === 'RECEIPT_RECEIVED'
-        ? laterOf(v.bookReceivedDate, sub.receiptReceivedDate ?? null)
-        : null;
+      : returned
+        ? (v.returnedToCustomerDate ?? null)
+        : v.bookReceivedDate && sub?.status === 'RECEIPT_RECEIVED'
+          ? laterOf(v.bookReceivedDate, sub.receiptReceivedDate ?? null)
+          : null;
     return {
       readySince: isoDay(readySince),
-      jobLabel: null as string | null,
-      jobDetail: null as string | null,
+      // หน้า Delivery แสดงแถวที่มี jobLabel แบบงานอื่น (การ์ดของตัวเอง ช่องใบเสร็จอย่างเดียว ไม่มีเล่ม/ป้าย) - ตรงกับของที่ส่งคืนจริง
+      jobLabel: (returned ? RETURN_JOB_LABEL : null) as string | null,
+      jobDetail: (returned ? RETURN_DELIVERY_DETAIL : null) as string | null,
+      returnedToCustomer: returned,
       id: v.id,
       customerId: v.customer.id,
       customerName: v.customer.company || v.customer.name,
@@ -1225,11 +1244,12 @@ export class DeliveryService {
       note: v.deliveryNote,
       invoiceNo: v.invoiceLines[0]?.invoice.invoiceNo ?? null,
       // ใบยื่นล่าสุด = lot ของรถคันนี้ (วันที่ยื่น + กลุ่ม รย./ด่วน + ลูกค้า)
-      submitDate: v.documentSubmissions[0]?.submitDate.toISOString().slice(0, 10) ?? null,
+      // ส่งคืนลูกค้า: ไม่มีใบยื่น - การ์ดใช้วันที่ส่งคืนแทน (ไม่ขึ้น "ไม่ทราบวันที่ยื่น")
+      submitDate: returned ? isoDay(v.returnedToCustomerDate ?? null) : (v.documentSubmissions[0]?.submitDate.toISOString().slice(0, 10) ?? null),
       urgent: v.documentSubmissions[0]?.urgent ?? false,
       submittedAt: v.documentSubmissions[0]?.createdAt.toISOString() ?? null,
       submissionStatus: v.documentSubmissions[0]?.status ?? null,
-      receiptReceived: v.documentSubmissions[0]?.status === 'RECEIPT_RECEIVED',
+      receiptReceived: returned || v.documentSubmissions[0]?.status === 'RECEIPT_RECEIVED', // ส่งคืน: ใบเสร็จแจ้งย้ายแนบไว้แล้วที่ขั้น 2
       bookReceived: v.bookReceivedDate !== null,
       // ใบที่ส่งเล่มไป (เฉพาะคันที่ส่งเล่มแล้ว) - ปุ่ม "ป้ายไปพร้อมเล่มแล้ว" ในรายงานส่งงานอ้างถึงใบนี้
       bookSlip: bookSlip ? { id: bookSlip.id, slipNo: bookSlip.slipNo, date: bookSlip.date.toISOString().slice(0, 10) } : null,

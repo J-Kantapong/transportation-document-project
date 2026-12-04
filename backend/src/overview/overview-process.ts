@@ -10,6 +10,7 @@ import { INSPECTION_VALID_DAYS } from '../document-submission/submission-eligibi
 import { isSupplierProvince } from '../document-submission/supplier-route.js';
 import { PLATE_COPY_EXPECTED_CALENDAR_DAYS } from '../plate-copy/plate-copy-fee.js';
 import { transferHasInspection } from '../vehicle-transfer/transfer-type.js';
+import { needsAfterTransferChoice } from '../vehicles/after-transfer.js';
 import { plateNotRequired } from '../vehicles/plate-requirement.js';
 import { addDays, daysBetween, isoOf } from './overview-calculator.js';
 
@@ -69,6 +70,9 @@ export interface OpenVehicle {
   body: string | null;
   // จังหวัดที่จด - จังหวัดที่ส่งซับจด (supplier-route.ts) ข้ามคิวตรวจรถ: แจ้งย้ายเสร็จแล้วรอส่งงานให้ซับที่ขั้นยื่นเอกสาร
   registrationProvince?: string | null;
+  // หลังแจ้งย้าย: CONTINUE = จดต่อ / RETURN = ส่งคืนลูกค้าจดเอง / null = รอเลือก (ผู้ใช้ 2026-12-02, vehicles/after-transfer.ts)
+  afterTransfer?: string | null;
+  returnedToCustomerDate?: Date | null;
   transferDone: boolean;
   transferCompletedDate: Date | null;
   inspectionSentDate: Date | null;
@@ -184,6 +188,13 @@ function beforeSubmission(v: OpenVehicle, today: string): Wait[] {
   const failReason = failed ? `ยื่นไม่สำเร็จ${v.latestSubmission?.failRemark ? `: ${v.latestSubmission.failRemark}` : ''}` : null;
 
   if (!v.transferDone) return [wait('transfer', iso(v.date))];
+  // หลังแจ้งย้ายต้องเลือกจดต่อ / ส่งคืนลูกค้าที่หน้าแจ้งย้าย แท็บ "แจ้งย้ายแล้ว รอเลือก" ก่อน (ผู้ใช้ 2026-12-02) - ส่งคืนแล้ว = รอออกใบส่งงานคืนเอกสาร
+  if (v.afterTransfer === 'RETURN') {
+    return [wait('delivery', iso(v.returnedToCustomerDate ?? v.transferCompletedDate ?? v.date), [], ['ส่งคืนลูกค้าจดเอง - รอออกใบส่งงาน'])];
+  }
+  if (v.afterTransfer === null && needsAfterTransferChoice(v.registrationProvince)) {
+    return [wait('transfer', iso(v.transferCompletedDate ?? v.date), [], ['แจ้งย้ายแล้ว รอเลือก จดต่อ / ส่งคืนลูกค้าจดเอง'])];
+  }
   if (isSupplierProvince(v.registrationProvince)) {
     // ส่งซับจด (ผู้ใช้ 2026-10-08): ไม่ผ่านคิวตรวจรถของออฟฟิศ - รอส่งงานให้ซับ นับจากวันที่แจ้งย้ายเสร็จ
     const flags: Flag[] = [...failFlags];

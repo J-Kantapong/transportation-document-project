@@ -93,6 +93,9 @@ const RULES: Rule[] = [
   // ขั้น 2 แจ้งย้าย/ตัดบัญชี: STAFF_MOTO บันทึกได้ด้วย เฉพาะจักรยานยนต์ (ผู้ใช้ 2026-09-24) - service กรองประเภทรถอีกชั้น
   // /correct = แก้/ยกเลิกสถานะคันที่ดำเนินการแล้ว (ต้องมีเหตุผล - ผู้ใช้ 2026-09-27) สิทธิ์เดียวกัน
   { pattern: /^\/api\/vehicles\/[^/]+\/transfer-notice(\/correct)?$/, access: [...ENTRY, 'STAFF_MOTO'] },
+  // หลังแจ้งย้าย จดต่อ / ส่งคืนลูกค้า (ผู้ใช้ 2026-12-02): สิทธิ์เดียวกับหน้าแจ้งย้าย - STAFF_MOTO จำกัดที่มอเตอร์ไซค์ใน after-transfer.service.ts
+  { pattern: /^\/api\/vehicles\/(transfer-notice\/after-transfer|[^/]+\/after-transfer\/undo)$/, method: 'GET', access: ALL_STAFF_READ },
+  { pattern: /^\/api\/vehicles\/(transfer-notice\/after-transfer|[^/]+\/after-transfer\/undo)$/, access: [...ENTRY, 'STAFF_MOTO'] },
   // ใบเสร็จแจ้งย้าย (ผู้ใช้ 2026-10-08): แนบ/แก้/ถอด = สิทธิ์เดียวกับการบันทึกแจ้งย้าย - อ่านไฟล์ได้ทุกฝ่าย (กฎ GET ด้านล่าง)
   { pattern: /^\/api\/transfer-notice-receipts(\/|$)/, method: 'GET', access: ALL_STAFF_READ },
   { pattern: /^\/api\/transfer-notice-receipts(\/|$)/, access: [...ENTRY, 'STAFF_MOTO'] },

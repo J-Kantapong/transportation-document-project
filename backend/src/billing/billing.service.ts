@@ -13,6 +13,7 @@ import {
 import type { Prisma } from '../generated/prisma/client.js';
 import { bangkokToday } from '../overview/overview-calculator.js';
 import { PrismaService } from '../prisma/prisma.service.js';
+import { isReturnedToCustomer } from '../vehicles/after-transfer.js';
 import { PROVINCES } from '../vehicles/vehicle-reference-data.js';
 import { motorcycleCcMismatch } from '../vehicles/vehicle-validation.js';
 import { receiptCcMismatch, receiptCcOf } from '../receipts/receipt-cc.js';
@@ -639,7 +640,7 @@ export class BillingService {
             const swap = swapByVehicle.get(v.id) ?? null;
             const addOns = suggestAddOns(rates, { isMoto, otherProvince, urgent, requestedPlateNumber, transferNotice, plateSwap: !!swap, plateSwapGiven: isSwapPlateOption(sub?.plateNumberOption) });
             const base = rate ? serviceFeeFromRate(rate, receiptAmount ?? estimate) : null;
-            return {
+            const row = {
               id: v.id,
               chassis: v.chassis,
               brandName: v.brand.name,
@@ -687,6 +688,33 @@ export class BillingService {
               suggestedRateId: rate?.id ?? null,
               suggestedAddOnIds: addOns.map((a) => a.id),
               suggestedServiceFee: base === null ? null : round2(base + addOns.reduce((s, a) => s + rateAmountExVat(a), 0)),
+              returnedToCustomer: false,
+            };
+            // ส่งคืนลูกค้าจดเองหลังแจ้งย้าย (ผู้ใช้ 2026-12-02, vehicles/after-transfer.ts): ไม่มีใบเสร็จจดทะเบียน (0) - ค่าธรรมเนียม
+            // = ใบเสร็จแจ้งย้าย (transferReceiptAmount ด้านบน) · ค่าบริการ = ราคาแจ้งย้ายของลูกค้า (TRANSFER_NOTICE เช่น Lexus 95)
+            // ไม่จับคู่ราคาจดทะเบียน (ราคาหลักว่าง หน้าจอใช้ยอดกำหนดเอง) - ไม่มีราคาแจ้งย้าย = ว่าง ให้บัญชีพิมพ์เอง
+            if (!isReturnedToCustomer(v)) return row;
+            const transferRate = suggestAddOns(rates, { isMoto, otherProvince: false, urgent: false, requestedPlateNumber: false, transferNotice: true, plateSwap: false }).find((r) => r.kind === 'TRANSFER_NOTICE');
+            return {
+              ...row,
+              receiptNo: null,
+              receiptAmount: 0,
+              receiptAmountSource: 'RECEIPT',
+              receiptEstimate: null,
+              receiptEstimateFlipped: null,
+              receiptImageIds: [],
+              submissionId: null,
+              receiptCc: null,
+              ccWarning: null,
+              requestedPlateNumber: false,
+              urgent: false,
+              otherProvince: false,
+              inspectionSeparate: null,
+              plateSwap: null,
+              suggestedRateId: null,
+              suggestedAddOnIds: [],
+              suggestedServiceFee: transferRate ? rateAmountExVat(transferRate) : null,
+              returnedToCustomer: true,
             };
           }),
         };

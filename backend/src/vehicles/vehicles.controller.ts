@@ -10,10 +10,14 @@ import type { CorrectInspectionResultDto } from './dto/correct-inspection-result
 import type { UpdateVehicleDto } from './dto/update-vehicle.dto.js';
 import type { DeleteVehicleDto } from './dto/delete-vehicle.dto.js';
 import { VehiclesService } from './vehicles.service.js';
+import { AfterTransferService } from './after-transfer.service.js';
 
 @Controller('api/vehicles')
 export class VehiclesController {
-  constructor(private readonly vehiclesService: VehiclesService) {}
+  constructor(
+    private readonly vehiclesService: VehiclesService,
+    private readonly afterTransfer: AfterTransferService,
+  ) {}
 
   @Get()
   findAll(
@@ -97,6 +101,22 @@ export class VehiclesController {
   @Patch(':id/transfer-notice/correct')
   async correctTransferNotice(@Param('id') id: string, @Body() body: CorrectTransferNoticeDto) {
     return { vehicle: await this.vehiclesService.correctTransferNotice(id, body) };
+  }
+
+  // หลังแจ้งย้าย: จดต่อ / ส่งคืนลูกค้าจดเอง (ผู้ใช้ 2026-12-02) - แท็บของหน้าแจ้งย้าย, กติกาใน after-transfer.ts
+  @Get('transfer-notice/after-transfer')
+  async afterTransferList() {
+    return this.afterTransfer.list();
+  }
+
+  @Post('transfer-notice/after-transfer')
+  async afterTransferChoose(@Body() body: { vehicleIds?: unknown; decision?: unknown; date?: unknown; note?: unknown }) {
+    return this.afterTransfer.choose(body);
+  }
+
+  @Post(':id/after-transfer/undo')
+  async afterTransferUndo(@Param('id') id: string, @Body() body: { remark?: unknown }) {
+    return this.afterTransfer.undo(id, body);
   }
 
   @Get('inspection/pending-send')

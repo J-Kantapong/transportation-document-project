@@ -46,6 +46,7 @@ import {
   inspectionValidUntil,
 } from '../document-submission/submission-eligibility.js';
 import { isSupplierProvince, SUPPLIER_VEHICLE_WHERE } from '../document-submission/supplier-route.js';
+import { afterTransferBlockReason, MAY_CONTINUE_WHERE } from './after-transfer.js';
 
 // งานสลับเลขที่ส่งเลขมาให้รถจดใหม่คันหนึ่ง - หน้ายื่นเอกสาร (Step 4) แสดงและกดใช้เป็นเลขที่ขอได้ (ดู backend/src/plate-swap)
 export interface PlateSwapSummary {
@@ -500,7 +501,8 @@ export class VehiclesService {
             OR: [
               { inspectionResult: 'ผ่าน', inspectionResultDate: { gte: earliestValidPass, lte: submitDate } },
               // ส่งซับจดต่างจังหวัด (ผู้ใช้ 2026-10-08): แจ้งย้ายเสร็จแล้วเข้าคิวนี้เลย ไม่ผ่านคิวตรวจรถ (ดู supplier-route.ts)
-              SUPPLIER_VEHICLE_WHERE,
+              // ต้องเลือก "จดต่อ" ที่หน้าแจ้งย้ายก่อน (ผู้ใช้ 2026-12-02, after-transfer.ts)
+              { ...SUPPLIER_VEHICLE_WHERE, afterTransfer: 'CONTINUE' },
             ],
           },
           vehicleTypeWhere(), // STAFF_CAR / STAFF_MOTO เห็นเฉพาะประเภทรถของตัวเอง
@@ -1299,6 +1301,8 @@ export class VehiclesService {
           transferDone: true,
           // รถที่ส่งซับจดต่างจังหวัดไม่เข้าคิวตรวจรถของออฟฟิศ - ซับตรวจให้ (ผู้ใช้ 2026-10-08, ดู supplier-route.ts)
           NOT: SUPPLIER_VEHICLE_WHERE,
+          // รถแจ้งย้าย (สมุทรปราการ) ต้องเลือก "จดต่อ" ที่แท็บแจ้งย้ายแล้ว รอเลือก ก่อน (ผู้ใช้ 2026-12-02, after-transfer.ts)
+          AND: [MAY_CONTINUE_WHERE],
           OR: [
             { inspectionSentDate: null },
             { inspectionResult: 'ไม่ผ่าน' },
@@ -1545,6 +1549,8 @@ export class VehiclesService {
     assertNotSubmitted(vehicle);
     // Step 1 -> 4 ต้องทำตามลำดับ: ส่งตรวจได้หลังแจ้งย้าย/ตัดบัญชีเสร็จแล้วเท่านั้น
     if (!vehicle.transferDone) throw new BadRequestException({ error: 'ยังไม่ผ่านขั้นตอนแจ้งย้าย/ตัดบัญชี - ส่งตรวจรถไม่ได้' });
+    const choiceBlock = afterTransferBlockReason(vehicle);
+    if (choiceBlock) throw new BadRequestException({ error: choiceBlock });
     if (isSupplierProvince(vehicle.registrationProvince)) {
       throw new BadRequestException({
         error: `รถจดจังหวัด${vehicle.registrationProvince} ส่งซับจดให้ - ไม่ต้องส่งตรวจรถ ให้ส่งงานที่หน้ายื่นเอกสารจดทะเบียน`,
