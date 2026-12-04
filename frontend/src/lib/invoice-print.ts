@@ -60,6 +60,19 @@ export function escapeHtml(text: string): string {
 
 const customerTitle = (c: PrintableInvoice["customer"]) => `${c.name}${c.branch ? ` (${c.branch})` : ""}`;
 
+// ใบเสร็จแจ้งย้ายที่รวมอยู่ในช่องใบเสร็จของแถว (ผู้ใช้ 2026-12-02: มองไม่เห็นว่ามีในบิล) - หมายเหตุบรรทัดเดียว จัดกลุ่มตามยอด
+// ไม่เพิ่มคอลัมน์ ไม่เปลี่ยนยอด · บิลที่ไม่มีใบเสร็จแจ้งย้ายพิมพ์เหมือนเดิม
+export function transferReceiptNote(lines: PrintableInvoice["lines"]): string | null {
+  const groups = new Map<number, string[]>();
+  for (const l of sortLinesByPlate(lines)) {
+    if (l.transferReceiptAmount == null) continue;
+    groups.set(l.transferReceiptAmount, [...(groups.get(l.transferReceiptAmount) ?? []), l.plateText || l.chassis]);
+  }
+  if (groups.size === 0) return null;
+  const parts = [...groups].map(([amount, names]) => `${names.join(", ")} ${names.length > 1 ? "คันละ " : ""}${formatMoney(amount)} บาท`);
+  return `ช่องใบเสร็จรวมใบเสร็จแจ้งย้าย: ${parts.join(" / ")}`;
+}
+
 const isVoid = (inv: PrintableInvoice) => inv.status === "VOID";
 const voidMarkHtml = (inv: PrintableInvoice) => (isVoid(inv) ? `<div class="void-mark" aria-hidden="true">ยกเลิก</div>` : "");
 const voidNoteHtml = (inv: PrintableInvoice) =>
@@ -277,7 +290,8 @@ function attachmentPagesHtml(inv: PrintableInvoice): string[] {
         // ไม่เก็บใบเสร็จรถเก่าในบิลนี้ (ผู้ใช้ 2026-11-30) - พิมพ์เหตุผลแทน ยอดไม่อยู่ในตาราง
         `จดพร้อมสลับเลข ${l.plateText || l.chassis}: ${l.swapExcludedAmount != null ? "ไม่รวม" : "รวม"}ใบเสร็จรถเก่า ${l.swap?.oldChassis ? `${l.swap.oldChassis}${l.swap.oldBrand ? ` (${l.swap.oldBrand})` : ""}${l.swap.oldPlateText ? ` ทะเบียนเดิม ${l.swap.oldPlateText}` : ""}` : ""}${l.swap?.receiptNo ? ` ใบเสร็จเลขที่ ${l.swap.receiptNo}` : ""} ${formatMoney(l.swapReceiptAmount ?? l.swapExcludedAmount ?? 0)} บาท${l.swapExcludedReason ? ` (${l.swapExcludedReason})` : ""}`,
     );
-  const notes = `${swapNotes.map((n) => `<div class="k note">* ${escapeHtml(n)}</div>`).join("")}${deductions.length ? `<div class="k note">* ${deductions.map(escapeHtml).join(" / ")}</div>` : ""}
+  const transferNote = transferReceiptNote(inv.lines);
+  const notes = `${transferNote ? `<div class="k note">${escapeHtml(transferNote)}</div>` : ""}${swapNotes.map((n) => `<div class="k note">* ${escapeHtml(n)}</div>`).join("")}${deductions.length ? `<div class="k note">* ${deductions.map(escapeHtml).join(" / ")}</div>` : ""}
 ${typed.length ? `<div class="k note">รายการอื่นของบิลนี้ ${typed.length} บรรทัด (${typed.map((it) => `${escapeHtml(it.description)} ${formatMoney(it.amount)}`).join(", ")}) แสดงในหน้าใบวางบิล ไม่รวมในตารางนี้</div>` : ""}
 ${inv.extras.length ? `<div class="k note">ค่าใช้จ่ายอื่นๆ ของบิล (${inv.extras.map((e) => `${escapeHtml(e.label)} ${formatMoney(e.amount)}`).join(", ")}) แสดงในหน้าใบวางบิล ไม่รวมในตารางนี้</div>` : ""}`;
 

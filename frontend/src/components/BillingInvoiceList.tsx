@@ -848,6 +848,13 @@ function InvoiceEditDialog({
                         </button>
                       </div>
                     )}
+                    {/* ใบเสร็จแจ้งย้าย (ขั้น 2) รวมในค่าธรรมเนียมของบิลแล้ว แก้ที่นี่ไม่ได้ - แสดงให้เห็นว่าอยู่ในยอด (ผู้ใช้ 2026-12-02) */}
+                    {l.transferReceiptAmount != null && (
+                      <div style={{ fontSize: 12, marginTop: 6, whiteSpace: "normal" }}>
+                        + ใบเสร็จแจ้งย้าย {formatMoney(l.transferReceiptAmount)}
+                        <div className="muted">รวมในค่าธรรมเนียมของบิลแล้ว แก้ที่นี่ไม่ได้</div>
+                      </div>
+                    )}
                     {swapAmount !== null && (
                       <div style={{ fontSize: 12, marginTop: 6, maxWidth: 230, whiteSpace: "normal", overflowWrap: "anywhere" }}>
                         <span style={row.swapOff && !off ? { textDecoration: "line-through", color: "#5f6b80" } : undefined}>
@@ -1067,6 +1074,7 @@ const FIELD_TEXT: Record<string, string> = {
   deduction: "ยอดหัก",
   deductionNote: "เหตุผลที่หัก",
   swapReceiptAmount: "ใบเสร็จรถเก่า (สลับเลข)",
+  transferReceiptAmount: "ใบเสร็จแจ้งย้าย",
   swapExcludedAmount: "ใบเสร็จรถเก่าที่ไม่เก็บ",
   swapExcludedReason: "เหตุผลที่ไม่เก็บใบเสร็จรถเก่า",
   chassis: "เลขตัวถัง",
@@ -1077,7 +1085,7 @@ const FIELD_TEXT: Record<string, string> = {
   body: "ประเภทรถ",
   deliveredDate: "วันที่ส่งงาน",
 };
-const MONEY_FIELDS = new Set(["feeTotal", "serviceTotal", "vatAmount", "whtAmount", "netTotal", "receiptAmount", "serviceFee", "deduction", "amount", "swapReceiptAmount", "swapExcludedAmount"]);
+const MONEY_FIELDS = new Set(["feeTotal", "serviceTotal", "vatAmount", "whtAmount", "netTotal", "receiptAmount", "serviceFee", "deduction", "amount", "swapReceiptAmount", "transferReceiptAmount", "swapExcludedAmount"]);
 const RATE_FIELDS = new Set(["vatRate", "whtRate"]);
 
 // คีย์รายคันเป็น "รถ กก 7733 · serviceFee" (backend billing.service.ts updateInvoice)
