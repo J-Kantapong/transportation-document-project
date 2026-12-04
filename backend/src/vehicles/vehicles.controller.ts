@@ -114,6 +114,12 @@ export class VehiclesController {
     return this.afterTransfer.choose(body);
   }
 
+  // แก้การเลือก (ผู้ใช้ 2026-12-04) - decision null = กลับไปรอเลือก, เหตุผลบังคับ
+  @Post(':id/after-transfer/change')
+  async afterTransferChange(@Param('id') id: string, @Body() body: { decision?: unknown; date?: unknown; note?: unknown; remark?: unknown }) {
+    return this.afterTransfer.change(id, body);
+  }
+
   @Post(':id/after-transfer/undo')
   async afterTransferUndo(@Param('id') id: string, @Body() body: { remark?: unknown }) {
     return this.afterTransfer.undo(id, body);

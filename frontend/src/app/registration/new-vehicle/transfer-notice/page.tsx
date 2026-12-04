@@ -13,6 +13,24 @@ import { SupplierRouteHint } from "@/components/SupplierRouteHint";
 import { TransferReceiptAttachButton, TransferReceiptCell } from "@/components/TransferNoticeReceipts";
 import { PageTabs } from "@/components/PageTabs";
 import { transferNoticeTabs } from "@/components/AfterTransferPage";
+import { AfterTransferChoiceDialog, continueLabel, type AfterTransferChoiceVehicle } from "@/components/AfterTransferChoiceDialog";
+
+// ต้องถามหลังบันทึก = งานแจ้งย้ายที่เพิ่งติ๊กดำเนินการแล้ว (ผู้ใช้ 2026-12-04)
+const asksAfterTransfer = (v: TransferNoticeVehicle, done: boolean) => done && !!v.needsAfterTransferChoice && !v.transferDone;
+
+// ข้อความช่อง "หลังแจ้งย้าย" ของตารางที่ดำเนินการแล้ว
+function afterTransferText(v: TransferNoticeVehicle): string {
+  if (v.afterTransfer === "CONTINUE") return continueLabel(v);
+  if (v.afterTransfer === "RETURN") {
+    const day = v.returnedToCustomerDate ? ` ${isoToDisplayDate(v.returnedToCustomerDate)}` : "";
+    return `ลูกค้าจดเอง${day}${v.delivered ? " · ส่งงานแล้ว" : ""}`;
+  }
+  return "รอเลือก";
+}
+
+// แก้การเลือกได้: จดต่อ = ก่อนส่งตรวจ / ยื่น / ส่งซับ · ลูกค้าจดเอง = ก่อนออกใบส่งงาน (backend บังคับเหมือนกัน)
+const afterTransferEditable = (v: TransferNoticeVehicle) =>
+  v.afterTransfer === "CONTINUE" ? !v.submitted && !v.inspectionSentDate : v.afterTransfer === "RETURN" ? !v.delivered : !v.submitted && !v.inspectionSentDate;
 
 // งานแจ้งย้าย (จดต่างจังหวัด) ต้องแนบใบเสร็จแจ้งย้ายก่อนติ๊กดำเนินการแล้ว (ผู้ใช้ 2026-10-08) - backend บังคับเหมือนกัน
 const receiptMissing = (v: TransferNoticeVehicle) => !!v.receiptRequired && !v.transferReceipt;
@@ -318,6 +336,19 @@ export default function TransferNoticePage() {
 
   // จำนวนรอเลือก จดต่อ / ส่งคืนลูกค้า (ผู้ใช้ 2026-12-02) แสดงบนแท็บที่ 2 - โหลดไม่ได้ก็แค่ไม่แสดงตัวเลข
   const [afterTransferCount, setAfterTransferCount] = useState<number | null>(null);
+  // ป๊อปอัพ จดต่อ / ลูกค้าจดเอง - หลังบันทึก (choose) หรือปุ่มแก้ในตารางที่ดำเนินการแล้ว (edit)
+  const [choiceDialog, setChoiceDialog] = useState<{ mode: "choose" | "edit"; vehicles: AfterTransferChoiceVehicle[] } | null>(null);
+  const toChoice = (v: TransferNoticeVehicle, completedDate?: string): AfterTransferChoiceVehicle => ({
+    id: v.id,
+    chassis: v.chassis,
+    customerName: v.customerName,
+    registrationProvince: v.registrationProvince,
+    viaSupplier: v.viaSupplier,
+    transferCompletedDate: completedDate ?? v.transferCompletedDate,
+    afterTransfer: v.afterTransfer ?? null,
+    returnedToCustomerDate: v.returnedToCustomerDate ?? null,
+    returnedToCustomerNote: v.returnedToCustomerNote ?? null,
+  });
 
   async function loadPending() {
     void api
@@ -451,6 +482,7 @@ export default function TransferNoticePage() {
       });
       // Reload so a completed row moves out of "ต้องดำเนินการ" into "ตัดบัญชีแล้ว" below.
       await Promise.all([loadPending(), loadCompleted({ keepCount: true })]);
+      if (asksAfterTransfer(vehicle, row.done)) setChoiceDialog({ mode: "choose", vehicles: [toChoice(vehicle, completedDateIso)] });
     } catch (err) {
       const message = err instanceof ApiError ? err.message : "บันทึกไม่สำเร็จ";
       if (err instanceof ApiError && err.status === 409) {
@@ -526,6 +558,8 @@ export default function TransferNoticePage() {
       );
       if (!failures.length) toast.success(`บันทึกแล้ว ${parsed.length} รายการ`);
       await Promise.all([loadPending(), loadCompleted({ keepCount: true })]);
+      const ask = parsed.filter((p, i) => results[i].status === "fulfilled" && asksAfterTransfer(p.vehicle, p.done));
+      if (ask.length) setChoiceDialog({ mode: "choose", vehicles: ask.map((p) => toChoice(p.vehicle, p.completedDateIso)) });
     } finally {
       setBulkSaving(false);
     }
@@ -764,6 +798,7 @@ export default function TransferNoticePage() {
                   <th scope="col">วันที่เสร็จ</th>
                   <th scope="col">ค่าใช้จ่าย</th>
                   <th scope="col">ใบเสร็จแจ้งย้าย</th>
+                  <th scope="col">หลังแจ้งย้าย</th>
                   <th scope="col"></th>
                 </tr>
               </thead>
@@ -788,6 +823,25 @@ export default function TransferNoticePage() {
                         onPick={(value) => pickForReceipt(v.id, value)}
                         onChanged={reloadAfterReceipt}
                       />
+                    </td>
+                    <td style={{ whiteSpace: "nowrap" }}>
+                      {v.needsAfterTransferChoice ? (
+                        <>
+                          {v.afterTransfer ? afterTransferText(v) : <span className="badge warn">รอเลือก</span>}
+                          {canEdit(v) && afterTransferEditable(v) && (
+                            <button
+                              className="text-button"
+                              style={{ marginLeft: 8 }}
+                              onClick={() => setChoiceDialog({ mode: v.afterTransfer ? "edit" : "choose", vehicles: [toChoice(v)] })}
+                            >
+                              <Icon name="pencil" />
+                              {v.afterTransfer ? "แก้" : "เลือก"}
+                            </button>
+                          )}
+                        </>
+                      ) : (
+                        "—"
+                      )}
                     </td>
                     <td style={{ whiteSpace: "nowrap" }}>
                       <button className="text-button" onClick={() => openDetail(v)}>
@@ -955,6 +1009,15 @@ export default function TransferNoticePage() {
           </>
         )}
       </dialog>
+      {choiceDialog && (
+        <AfterTransferChoiceDialog
+          key={`${choiceDialog.mode}-${choiceDialog.vehicles.map((v) => v.id).join(",")}`}
+          mode={choiceDialog.mode}
+          vehicles={choiceDialog.vehicles}
+          onClose={() => setChoiceDialog(null)}
+          onSaved={() => void Promise.all([loadPending(), loadCompleted({ keepCount: true })])}
+        />
+      )}
     </section>
   );
 }

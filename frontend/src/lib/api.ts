@@ -610,6 +610,13 @@ export interface TransferNoticeVehicle {
   // ใช้กับปุ่ม "✎ แก้" ของคันที่ดำเนินการแล้ว (ผู้ใช้ 2026-09-27): ยกเลิกสถานะได้ถ้ายังไม่ส่งตรวจ แก้ได้จนกว่าจะยื่นเอกสาร
   inspectionSentDate?: string | null;
   submitted?: boolean;
+  // หลังแจ้งย้าย จดต่อ / ลูกค้าจดเอง (ผู้ใช้ 2026-12-04): ป๊อปอัพหลังบันทึก + ปุ่มแก้ในตารางที่ดำเนินการแล้ว
+  needsAfterTransferChoice?: boolean;
+  viaSupplier?: boolean;
+  afterTransfer?: "CONTINUE" | "RETURN" | null;
+  returnedToCustomerDate?: string | null;
+  returnedToCustomerNote?: string | null;
+  delivered?: boolean;
 }
 
 // แก้ข้อมูลรถหลังขั้นตอนที่ใช้ข้อมูลเดิม (ผู้ใช้ 2026-09-27): PATCH /api/vehicles/:id ตอบ 409 { needsConfirm: true, affected,
@@ -1092,6 +1099,9 @@ export const api = {
   listAfterTransfer: () => request<{ pending: AfterTransferVehicle[]; returned: AfterTransferVehicle[] }>('/api/vehicles/transfer-notice/after-transfer'),
   chooseAfterTransfer: (data: { vehicleIds: string[]; decision: 'CONTINUE' | 'RETURN'; date?: string; note?: string }) =>
     request<{ count: number; decision: string }>('/api/vehicles/transfer-notice/after-transfer', { method: 'POST', body: JSON.stringify(data) }),
+  // แก้การเลือก (ผู้ใช้ 2026-12-04) - decision null = กลับไปรอเลือก, remark บังคับ
+  changeAfterTransfer: (id: string, data: { decision: "CONTINUE" | "RETURN" | null; date?: string; note?: string; remark: string }) =>
+    request<{ id: string }>(`/api/vehicles/${encodeURIComponent(id)}/after-transfer/change`, { method: "POST", body: JSON.stringify(data) }),
   undoAfterTransfer: (id: string, remark: string) =>
     request<{ id: string }>(`/api/vehicles/${encodeURIComponent(id)}/after-transfer/undo`, { method: 'POST', body: JSON.stringify({ remark }) }),
   listPendingInspectionSend: () => request<{ vehicles: InspectionVehicle[] }>('/api/vehicles/inspection/pending-send'),

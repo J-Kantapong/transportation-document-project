@@ -150,13 +150,34 @@ export class AfterTransferService {
     return { count: ids.length, decision };
   }
 
-  // ย้อนการเลือก (เหตุผลบังคับ) - จดต่อ: ก่อนส่งตรวจ / ส่งซับ · ส่งคืน: ก่อนออกใบส่งงาน (ใบ DL ยกเลิกได้ที่รายงานส่งงาน)
+  // ย้อนการเลือก (เหตุผลบังคับ) = เปลี่ยนเป็น "รอเลือก"
   async undo(id: string, dto: { remark?: unknown }) {
+    return this.change(id, { decision: null, remark: dto?.remark });
+  }
+
+  // แก้การเลือก (ผู้ใช้ 2026-12-04 "ทำปุ่มแก้ไขด้วย") เหตุผลบังคับ: decision CONTINUE / RETURN / null (= กลับไปรอเลือก)
+  // RETURN -> RETURN = แก้วันที่ส่งคืน / หมายเหตุ · ด่านเดียวกับเดิม: จดต่อแก้ได้ก่อนส่งตรวจ / ยื่น / ส่งซับ
+  // ส่งคืนลูกค้าแก้ได้ก่อนออกใบส่งงาน (ใบ DL ยกเลิกได้ที่รายงานส่งงาน)
+  async change(id: string, dto: { decision?: unknown; date?: unknown; note?: unknown; remark?: unknown }) {
     const remark = typeof dto?.remark === 'string' ? dto.remark.trim() : '';
-    if (!remark) throw bad('กรุณาระบุเหตุผลที่ย้อนการเลือก');
+    if (!remark) throw bad('กรุณาระบุเหตุผลที่แก้การเลือก');
+    const decision: AfterTransfer | null = dto?.decision === null ? null : isAfterTransfer(dto?.decision) ? dto.decision : (() => {
+      throw bad('ต้องเลือก จดต่อ / ส่งคืนลูกค้า / รอเลือก');
+    })();
+    if (dto.note !== undefined && dto.note !== null && typeof dto.note !== 'string') throw bad('หมายเหตุต้องเป็นข้อความ');
+    const note = decision === 'RETURN' ? (dto.note as string | null | undefined)?.trim().slice(0, 300) || null : null;
+    let date: Date | null = null;
+    if (decision === 'RETURN') {
+      const raw = typeof dto.date === 'string' ? dto.date.trim() : '';
+      if (!/^d{4}-d{2}-d{2}$/.test(raw) || !Number.isFinite(Date.parse(raw))) throw bad('กรุณาระบุวันที่ส่งคืนลูกค้า');
+      if (raw > bangkokToday()) throw bad('วันที่ส่งคืนต้องไม่เกินวันนี้');
+      date = toDate(raw);
+    }
     const v = await this.prisma.vehicle.findFirst({
-      where: { id, deletedAt: null, AND: [vehicleTypeWhere()] },
+      where: { id, ...TRANSFER_DONE_WHERE, AND: [vehicleTypeWhere()] },
       select: {
+        chassis: true,
+        transferCompletedDate: true,
         afterTransfer: true,
         returnedToCustomerDate: true,
         returnedToCustomerNote: true,
@@ -166,33 +187,51 @@ export class AfterTransferService {
         invoiceLines: { where: NOT_VOID, select: { id: true }, take: 1 },
       },
     });
-    if (!v) throw new NotFoundException({ error: 'ไม่พบข้อมูลรถ' });
-    if (!v.afterTransfer) throw bad('รถคันนี้ยังไม่ได้เลือก จดต่อ / ส่งคืนลูกค้า');
+    if (!v) throw new NotFoundException({ error: 'ไม่พบรถ หรือไม่ใช่งานแจ้งย้ายที่ทำเสร็จแล้ว' });
+    if (!v.afterTransfer && decision === null) throw bad('รถคันนี้ยังไม่ได้เลือก จดต่อ / ส่งคืนลูกค้า');
     if (v.afterTransfer === 'CONTINUE' && (v.inspectionSentDate || v._count.documentSubmissions > 0)) {
-      throw bad('รถคันนี้ส่งตรวจหรือยื่น/ส่งซับไปแล้ว - ย้อนการเลือกไม่ได้');
+      throw bad('รถคันนี้ส่งตรวจหรือยื่น/ส่งซับไปแล้ว - แก้การเลือกไม่ได้');
     }
     if (v.afterTransfer === 'RETURN' && (v.deliveredDate || v.invoiceLines.length)) {
       throw bad('รถคันนี้ออกใบส่งงานแล้ว - ยกเลิกใบส่งงานที่รายงานส่งงานก่อน');
     }
+    if (date && v.transferCompletedDate && date < v.transferCompletedDate) {
+      throw bad(`วันที่ส่งคืนต้องไม่ก่อนวันที่แจ้งย้ายเสร็จ (${isoOf(v.transferCompletedDate)})`);
+    }
+    const iso = (d: Date | null) => (d ? isoOf(d) : null);
+    const changes: Record<string, { from: string | null; to: string | null }> = {};
+    if (v.afterTransfer !== decision) changes.afterTransfer = { from: v.afterTransfer, to: decision };
+    if (iso(v.returnedToCustomerDate) !== iso(date)) changes.returnedToCustomerDate = { from: iso(v.returnedToCustomerDate), to: iso(date) };
+    if ((v.returnedToCustomerNote ?? null) !== note) changes.returnedToCustomerNote = { from: v.returnedToCustomerNote, to: note };
+    if (!Object.keys(changes).length) throw bad('ข้อมูลเหมือนเดิม - ไม่มีอะไรต้องแก้');
+    const label = (d: string | null) => (d === 'CONTINUE' ? 'จดต่อ' : d === 'RETURN' ? 'ส่งคืนลูกค้าจดเอง' : 'รอเลือก');
+
     await this.prisma.$transaction(async (tx) => {
+      // เขียนเมื่อยังเป็นสถานะที่อ่านมา (ยังไม่ส่งตรวจ / ยื่น / ออกใบส่งงาน และไม่มีใครแก้ไปก่อน) - ไม่ตรง = 409
       const { count } = await tx.vehicle.updateMany({
-        where: { id, afterTransfer: v.afterTransfer, inspectionSentDate: null, deliveredDate: null, documentSubmissions: { none: {} } },
-        data: { afterTransfer: null, returnedToCustomerDate: null, returnedToCustomerNote: null },
+        where: {
+          id,
+          afterTransfer: v.afterTransfer,
+          returnedToCustomerDate: v.returnedToCustomerDate,
+          inspectionSentDate: null,
+          deliveredDate: null,
+          documentSubmissions: { none: {} },
+        },
+        data: { afterTransfer: decision, returnedToCustomerDate: date, returnedToCustomerNote: note },
       });
       if (count !== 1) throw new ConflictException({ error: STALE });
       await tx.vehicleEditLog.create({
         data: {
           vehicleId: id,
-          remark: `ย้อนการเลือกหลังแจ้งย้าย: ${remark}`,
-          changes: JSON.stringify({
-            afterTransfer: { from: v.afterTransfer, to: null },
-            ...(v.returnedToCustomerDate ? { returnedToCustomerDate: { from: isoOf(v.returnedToCustomerDate), to: null } } : {}),
-            ...(v.returnedToCustomerNote ? { returnedToCustomerNote: { from: v.returnedToCustomerNote, to: null } } : {}),
-          }),
+          remark:
+            decision === null
+              ? `ย้อนการเลือกหลังแจ้งย้าย: ${remark}`
+              : `แก้การเลือกหลังแจ้งย้าย (${label(v.afterTransfer)} -> ${label(decision)}): ${remark}`,
+          changes: JSON.stringify(changes),
           editedById: currentUser()?.id ?? null,
         },
       });
     });
-    return { id, afterTransfer: null };
+    return { id, afterTransfer: decision };
   }
 }
