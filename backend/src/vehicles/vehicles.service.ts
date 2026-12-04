@@ -46,7 +46,7 @@ import {
   inspectionValidUntil,
 } from '../document-submission/submission-eligibility.js';
 import { isSupplierProvince, SUPPLIER_VEHICLE_WHERE } from '../document-submission/supplier-route.js';
-import { afterTransferBlockReason, MAY_CONTINUE_WHERE } from './after-transfer.js';
+import { afterTransferBlockReason, MAY_CONTINUE_WHERE, needsAfterTransferChoice } from './after-transfer.js';
 
 // งานสลับเลขที่ส่งเลขมาให้รถจดใหม่คันหนึ่ง - หน้ายื่นเอกสาร (Step 4) แสดงและกดใช้เป็นเลขที่ขอได้ (ดู backend/src/plate-swap)
 export interface PlateSwapSummary {
@@ -1059,6 +1059,10 @@ export class VehiclesService {
       transferReceiptWaivedReason?: string | null;
       transferReceipt?: { id: string; totalAmount: unknown; _count: { vehicles: number } } | null;
       inspectionSentDate: Date | null;
+      afterTransfer?: string | null;
+      returnedToCustomerDate?: Date | null;
+      returnedToCustomerNote?: string | null;
+      deliveredDate?: Date | null;
       customer: { name: string };
       brand: { name: string };
       documentSubmissions?: Array<unknown>;
@@ -1093,6 +1097,13 @@ export class VehiclesService {
       // ใช้กับปุ่ม "✎ แก้" ของคันที่ดำเนินการแล้ว (ผู้ใช้ 2026-09-27): ยกเลิกสถานะได้ถ้ายังไม่ส่งตรวจ แก้ได้จนกว่าจะยื่นเอกสาร
       inspectionSentDate: vehicle.inspectionSentDate?.toISOString().slice(0, 10) ?? null,
       submitted: (vehicle.documentSubmissions?.length ?? 0) > 0,
+      // หลังแจ้งย้าย จดต่อ / ลูกค้าจดเอง (ผู้ใช้ 2026-12-04): ป๊อปอัพหลังบันทึก + ปุ่มแก้ในตารางที่ดำเนินการแล้ว
+      needsAfterTransferChoice: needsAfterTransferChoice(vehicle.registrationProvince),
+      viaSupplier: isSupplierProvince(vehicle.registrationProvince),
+      afterTransfer: vehicle.afterTransfer ?? null,
+      returnedToCustomerDate: vehicle.returnedToCustomerDate?.toISOString().slice(0, 10) ?? null,
+      returnedToCustomerNote: vehicle.returnedToCustomerNote ?? null,
+      delivered: !!vehicle.deliveredDate,
     };
   }
 
@@ -1243,11 +1254,25 @@ export class VehiclesService {
       throw new BadRequestException({ error: `วันที่เสร็จต้องไม่หลังวันที่ส่งตรวจ (${dmy(isoOf(vehicle.inspectionSentDate))})` });
     }
 
+    // ส่งคืนลูกค้า / จบที่แจ้งย้าย แล้วออกใบส่งงานไปแล้ว = ยกเลิกสถานะแจ้งย้ายไม่ได้ (ผู้ใช้ 2026-12-04 after-transfer.ts)
+    if (!done && vehicle.deliveredDate) {
+      throw new BadRequestException({ error: 'รถคันนี้ออกใบส่งงานแล้ว - ยกเลิกสถานะแจ้งย้ายไม่ได้ (ยกเลิกใบส่งงานที่รายงานส่งงานก่อน)' });
+    }
+    // ยกเลิกสถานะแจ้งย้าย = ล้างการเลือก จดต่อ / ลูกค้าจดเอง ด้วย (ทำแจ้งย้ายใหม่แล้วต้องเลือกใหม่)
     const data = done
       ? { transferDone: true, transferCompletedDate: toDate(completedDateRaw), transferCost: costRaw || null }
-      : { transferDone: false, transferCompletedDate: null, transferCost: null, transferReceiptWaivedReason: null };
+      : {
+          transferDone: false,
+          transferCompletedDate: null,
+          transferCost: null,
+          transferReceiptWaivedReason: null,
+          afterTransfer: null,
+          returnedToCustomerDate: null,
+          returnedToCustomerNote: null,
+        };
     const changes: Record<string, { from: string | null; to: string | null }> = {};
     if (!done) changes.transferDone = { from: 'true', to: 'false' };
+    if (!done && vehicle.afterTransfer) changes.afterTransfer = { from: vehicle.afterTransfer, to: null };
     if (diffField(vehicle.transferCompletedDate) !== diffField(data.transferCompletedDate)) {
       changes.transferCompletedDate = { from: diffField(vehicle.transferCompletedDate), to: diffField(data.transferCompletedDate) };
     }
@@ -1268,6 +1293,8 @@ export class VehiclesService {
           transferCompletedDate: vehicle.transferCompletedDate,
           transferCost: vehicle.transferCost,
           inspectionSentDate: vehicle.inspectionSentDate,
+          afterTransfer: vehicle.afterTransfer,
+          deliveredDate: vehicle.deliveredDate,
           ...NOT_SUBMITTED_WHERE,
         },
         data,

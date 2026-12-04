@@ -212,7 +212,16 @@ describe('VehiclesService.correctTransferNotice', () => {
       transferCompletedDate: null,
       transferCost: null,
     });
-    expect(updateMany.mock.calls[0][0].data).toEqual({ transferReceiptWaivedReason: null, transferDone: false, transferCompletedDate: null, transferCost: null });
+    expect(updateMany.mock.calls[0][0].data).toEqual({
+      transferReceiptWaivedReason: null,
+      transferDone: false,
+      transferCompletedDate: null,
+      transferCost: null,
+      // ยกเลิกสถานะแจ้งย้าย = ล้างการเลือก จดต่อ / ลูกค้าจดเอง ด้วย (ผู้ใช้ 2026-12-04)
+      afterTransfer: null,
+      returnedToCustomerDate: null,
+      returnedToCustomerNote: null,
+    });
     const log = editLogCreate.mock.calls[0][0].data as { remark: string; changes: string };
     expect(log.remark).toBe('ยกเลิกสถานะแจ้งย้าย/ตัดบัญชี: ติ๊กผิดคัน');
     expect(JSON.parse(log.changes)).toEqual({

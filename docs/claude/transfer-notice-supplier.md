@@ -27,3 +27,17 @@ API:
 - `GET /api/vehicles/transfer-notice/after-transfer` → `{ pending, returned }`
 - `POST /api/vehicles/transfer-notice/after-transfer` `{ vehicleIds (≤200), decision: 'CONTINUE'|'RETURN', date?, note? }` → 409 when a vehicle was already chosen
 - `POST /api/vehicles/:id/after-transfer/undo` `{ remark }`
+
+### Popup after save + edit button (user 2026-12-04)
+
+- **Popup after save:** saving a แจ้งย้าย vehicle as done opens a popup right away (`components/AfterTransferChoiceDialog.tsx`). This applies to the row's บันทึก and to บันทึกทั้งหมด, for vehicles that were not done before. Each vehicle gets one of:
+  - "ส่งซับจด", or "จดต่อ (ตรวจรถ)" for สมุทรปราการ
+  - "ลูกค้าจดเอง / จบที่แจ้งย้าย"; this one also covers jobs that are only แจ้งย้าย
+  - "เลือกทีหลัง": the vehicle waits in tab 2
+
+  With several vehicles there are "all" buttons. A return needs a return date (default today) and takes an optional note.
+- **Edit button:** the completed table on tab 1 has a "หลังแจ้งย้าย" column (status + แก้ / เลือก). Edit can switch the choice, change the return date / note, or go back to รอเลือก, with a mandatory reason.
+  - Limits: จดต่อ can be changed only before inspection / submission; ลูกค้าจดเอง only before a DL slip or invoice exists.
+  - API: `POST /api/vehicles/:id/after-transfer/change` `{ decision: 'CONTINUE'|'RETURN'|null, date?, note?, remark }`. `undo` is now `change` with `decision: null`.
+- **Undoing step 2:** undoing step 2 (แก้ → ยกเลิกสถานะ) also clears the choice. It is blocked once a DL slip exists.
+- **List fields:** the transfer-notice list rows now carry `needsAfterTransferChoice`, `viaSupplier`, `afterTransfer`, `returnedToCustomerDate`, `returnedToCustomerNote` and `delivered`.
