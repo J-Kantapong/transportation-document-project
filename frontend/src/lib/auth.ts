@@ -177,6 +177,8 @@ const PAGE_RULES: PageRule[] = [
   // ภาพรวมการทำงาน (ผู้ใช้ 2026-10-08): มีราคา ADMIN เท่านั้น - backend: /api/activity
   { prefix: '/activity', roles: ['ADMIN'] },
   { prefix: '/my-work', roles: MY_WORK_ROLES },
+  // มือถือที่ล็อกอินอยู่สแกน QR จากหน้า login แล้วกดยืนยัน (ผู้ใช้ 2026-12-08) - ทุกบทบาท
+  { prefix: '/qr-approve', roles: [...MY_WORK_ROLES, 'CUSTOMER'] },
   { prefix: '/accounting', roles: ['ADMIN', 'ACCOUNTANT'] },
   // รายงานส่งงาน / ใบส่งงาน: ACCOUNTANT อ่านได้ไว้ตรวจก่อนวางบิล แต่หน้า Delivery (คิวบันทึกส่ง) ไม่ได้ (ผู้ใช้ 2026-09-27)
   { prefix: '/delivery/report', roles: [...SUBMIT_STAFF, 'DELIVERY', 'ACCOUNTANT'] },

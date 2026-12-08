@@ -2239,3 +2239,19 @@ model LoginQrCode {
   @@index([userId])
   @@index([expiresAt])
 }
+
+// ล็อกอินด้วย QR จากหน้า login (ผู้ใช้ 2026-12-08): หน้า login ของเครื่องที่ยังไม่ล็อกอินขอ QR (id อยู่ใน QR, secret อยู่ในเครื่องนั้นเท่านั้น)
+// -> มือถือที่ล็อกอินอยู่สแกนแล้วกดยืนยัน (approvedUserId) -> เครื่องแรกส่ง secret มาแลก token ได้ครั้งเดียว (claimedAt)
+model LoginQrRequest {
+  id             String    @id @default(cuid())
+  secretHash     String
+  requestedIp    String?
+  requestedAgent String?
+  expiresAt      DateTime
+  approvedUserId String?
+  approvedAt     DateTime?
+  claimedAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([expiresAt])
+}

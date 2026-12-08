@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState, type FormEvent } from "react";
+import { QrLoginPanel } from "@/components/QrLoginPanel";
 import { Icon } from "@/components/Icon";
 import { Notice, Req } from "@/components/ui";
 import { ApiError } from "@/lib/api";
@@ -15,6 +16,7 @@ function LoginForm() {
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [qrOpen, setQrOpen] = useState(false);
   const registered = params.get("registered") === "1";
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -70,6 +72,10 @@ function LoginForm() {
       <button type="submit" className="primary auth-submit" disabled={busy}>
         {busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}
       </button>
+      <button type="button" className="auth-submit" onClick={() => setQrOpen((v) => !v)} aria-expanded={qrOpen}>
+        {qrOpen ? "ปิด QR" : "ล็อกอินด้วย QR (สแกนด้วยมือถือที่ล็อกอินอยู่)"}
+      </button>
+      {qrOpen && <QrLoginPanel next={params.get("next")} />}
       <div className="auth-footer">
         ยังไม่มีบัญชี? <Link href="/register">สมัครใช้งาน</Link>
       </div>

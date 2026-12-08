@@ -46,6 +46,31 @@ export class AuthController {
     return this.authService.redeemQrLogin(body, this.ip(req));
   }
 
+  // หน้า login แสดง QR: request/poll สาธารณะ (ตรวจ secret) · request/describe + request/approve ต้องล็อกอินอยู่ (มือถือที่สแกน)
+  @Post('qr/request')
+  @HttpCode(200)
+  createQrRequest(@Req() req: Request) {
+    return this.authService.createQrRequest(this.ip(req), String(req.headers['user-agent'] ?? ''));
+  }
+
+  @Post('qr/poll')
+  @HttpCode(200)
+  pollQr(@Body() body: unknown) {
+    return this.authService.pollQrRequest(body);
+  }
+
+  @Post('qr/request/describe')
+  @HttpCode(200)
+  describeQr(@Body() body: unknown) {
+    return this.authService.describeQrRequest(body);
+  }
+
+  @Post('qr/request/approve')
+  @HttpCode(200)
+  approveQr(@CurrentUser() user: RequestUser, @Body() body: unknown) {
+    return this.authService.approveQrRequest(user.id, body);
+  }
+
   @Get('me')
   me(@CurrentUser() user: RequestUser) {
     return this.authService.me(user.id, user.tokenExp);

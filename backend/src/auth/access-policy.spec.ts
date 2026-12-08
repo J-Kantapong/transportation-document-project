@@ -19,6 +19,10 @@ describe('access policy path matching', () => {
     expect(accessFor('/api/auth/login', 'POST')).toBe('PUBLIC');
     expect(accessFor('/API/AUTH/REGISTER', 'POST')).toBe('PUBLIC');
     expect(accessFor('/api/auth/qr/redeem', 'POST')).toBe('PUBLIC'); // มือถือแลกรหัส QR
+    expect(accessFor('/api/auth/qr/request', 'POST')).toBe('PUBLIC'); // หน้า login ขอ QR
+    expect(accessFor('/api/auth/qr/poll', 'POST')).toBe('PUBLIC');
+    expect(accessFor('/api/auth/qr/request/approve', 'POST')).toBe('ANY_USER'); // มือถือที่ล็อกอินอยู่ยืนยัน
+    expect(accessFor('/api/auth/qr/request/describe', 'POST')).toBe('ANY_USER');
     expect(accessFor('/api/auth/qr', 'POST')).toBe('ANY_USER'); // ขอรหัส QR ต้องล็อกอินอยู่
     expect(accessFor('/', 'GET')).toBe('PUBLIC');
     expect(accessFor('/API', 'GET')).not.toBe('PUBLIC');
