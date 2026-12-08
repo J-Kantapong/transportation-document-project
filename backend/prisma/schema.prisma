@@ -84,6 +84,7 @@ model User {
   cancelledSlips            DeliverySlip[]           @relation("DeliverySlipCancels")
   cancelledSlipItems        DeliverySlipItem[]       @relation("DeliverySlipItemCancels")
   auditLogs                 AuditLog[]               @relation("AuditLogs")
+  loginQrCodes              LoginQrCode[]            @relation("LoginQrCodes")
   cancelledTaxRenews        TaxRenewal[]             @relation("TaxRenewalCancels")
   cancelledYamaha           YamahaRelocationEntry[]  @relation("YamahaRelocationCancels")
   cancelledSwaps            PlateSwap[]              @relation("PlateSwapCancels")
@@ -2220,4 +2221,21 @@ model OldVehicleJob {
   @@index([receivedDate])
   @@index([blockedAt])
   @@index([pairId])
+}
+
+// --- ล็อกอินมือถือด้วย QR (ผู้ใช้ 2026-12-08) ---------------------------------------------------
+// ผู้ใช้ที่ล็อกอินอยู่บนคอมกด "ล็อกอินมือถือ" -> ได้รหัสใช้ครั้งเดียว อายุ 2 นาทีใส่ใน QR -> มือถือสแกนแล้วแลกเป็น token ของผู้ใช้คนเดิม
+// เก็บเฉพาะ hash (sha256) ของรหัส ไม่เก็บรหัสจริง - ดู backend/src/auth/auth.service.ts
+model LoginQrCode {
+  id        String    @id @default(cuid())
+  codeHash  String    @unique
+  userId    String
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation("LoginQrCodes", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
 }

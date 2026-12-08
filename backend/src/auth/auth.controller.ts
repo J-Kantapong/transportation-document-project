@@ -33,6 +33,19 @@ export class AuthController {
     return clientIp(req);
   }
 
+  // ล็อกอินมือถือด้วย QR: qr = ผู้ที่ล็อกอินอยู่ขอรหัส · qr/redeem = มือถือแลกรหัส (สาธารณะ จำกัดจำนวนครั้งตาม IP)
+  @Post('qr')
+  @HttpCode(200)
+  createQr(@CurrentUser() user: RequestUser) {
+    return this.authService.createQrLogin(user.id);
+  }
+
+  @Post('qr/redeem')
+  @HttpCode(200)
+  redeemQr(@Body() body: unknown, @Req() req: Request) {
+    return this.authService.redeemQrLogin(body, this.ip(req));
+  }
+
   @Get('me')
   me(@CurrentUser() user: RequestUser) {
     return this.authService.me(user.id, user.tokenExp);

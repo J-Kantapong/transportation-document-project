@@ -18,6 +18,8 @@ describe('access policy path matching', () => {
   it('keeps login, register and the health check public and closes everything else by default', () => {
     expect(accessFor('/api/auth/login', 'POST')).toBe('PUBLIC');
     expect(accessFor('/API/AUTH/REGISTER', 'POST')).toBe('PUBLIC');
+    expect(accessFor('/api/auth/qr/redeem', 'POST')).toBe('PUBLIC'); // มือถือแลกรหัส QR
+    expect(accessFor('/api/auth/qr', 'POST')).toBe('ANY_USER'); // ขอรหัส QR ต้องล็อกอินอยู่
     expect(accessFor('/', 'GET')).toBe('PUBLIC');
     expect(accessFor('/API', 'GET')).not.toBe('PUBLIC');
     expect(accessFor('/something-else', 'GET')).toEqual(['ADMIN']);

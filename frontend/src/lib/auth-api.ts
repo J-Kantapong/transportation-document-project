@@ -57,6 +57,10 @@ export const authApi = {
     request<{ token: string; user: AuthUser }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
   // token = token ใหม่ที่มี roles ล่าสุด หมดอายุเวลาเดิม (AppShell เก็บแทนเมื่อ Admin เปลี่ยนบทบาท)
   me: () => request<{ user: AuthUser; token?: string }>('/api/auth/me'),
+  // ล็อกอินมือถือด้วย QR (ผู้ใช้ 2026-12-08): qrCreate = เครื่องที่ล็อกอินอยู่ขอรหัสใช้ครั้งเดียว 2 นาที · qrRedeem = มือถือแลกรหัสเป็น token
+  qrCreate: () => request<{ code: string; expiresAt: string }>('/api/auth/qr', { method: 'POST' }),
+  qrRedeem: (code: string) =>
+    request<{ token: string; user: AuthUser }>('/api/auth/qr/redeem', { method: 'POST', body: JSON.stringify({ code }) }),
   changePassword: (data: { currentPassword: string; password: string; confirmPassword: string }) =>
     request<{ ok: true }>('/api/auth/change-password', { method: 'POST', body: JSON.stringify(data) }),
 

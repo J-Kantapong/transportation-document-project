@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
+import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AttemptLimiter, waitMinutes } from './attempt-limiter.js';
@@ -17,6 +18,10 @@ export const LOGIN_MAX_FAILURES = 5;
 const LOGIN_WINDOW_MS = 15 * 60_000;
 export const REGISTER_MAX_PER_IP = 20;
 const REGISTER_WINDOW_MS = 60 * 60_000;
+// ล็อกอินมือถือด้วย QR (ผู้ใช้ 2026-12-08): รหัสใช้ได้ครั้งเดียว อายุ 2 นาที / แลกรหัสผิด 20 ครั้งใน 15 นาทีต่อ IP = รอ
+export const QR_TTL_MS = 2 * 60_000;
+export const QR_REDEEM_MAX_FAILURES = 20;
+const hashCode = (code: string) => createHash('sha256').update(code).digest('hex');
 
 // hash หลอกรูปแบบเดียวกับของจริง: อีเมลที่ไม่มีในระบบก็คำนวณ scrypt เท่ากัน จับเวลาตอบแล้วเดาไม่ได้ว่าอีเมลไหนมีบัญชี
 const DUMMY_HASH = `scrypt$${'0'.repeat(32)}$${'0'.repeat(128)}`;
@@ -51,6 +56,8 @@ const RegisterSchema = z
   ])
   .refine((v) => v.password === v.confirmPassword, { message: 'รหัสผ่านทั้งสองช่องไม่ตรงกัน' });
 
+const QrRedeemSchema = z.object({ code: z.string().trim().min(20, 'รหัส QR ไม่ถูกต้อง').max(100, 'รหัส QR ไม่ถูกต้อง') });
+
 const LoginSchema = z.object({ email, password: z.string().min(1, 'กรุณากรอกรหัสผ่าน') });
 
 const ChangePasswordSchema = z
@@ -68,6 +75,8 @@ export class AuthService {
   private readonly secret = authSecret();
   private readonly loginFailures = new AttemptLimiter(LOGIN_MAX_FAILURES, LOGIN_WINDOW_MS);
   private readonly registrations = new AttemptLimiter(REGISTER_MAX_PER_IP, REGISTER_WINDOW_MS);
+
+  private readonly qrFailures = new AttemptLimiter(QR_REDEEM_MAX_FAILURES, LOGIN_WINDOW_MS);
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -141,5 +150,43 @@ export class AuthService {
     if (!user || !(await verifyPassword(dto.currentPassword, user.passwordHash))) throw bad('รหัสผ่านเดิมไม่ถูกต้อง');
     await this.prisma.user.update({ where: { id: userId }, data: { passwordHash: await hashPassword(dto.password) } });
     return { ok: true };
+  }
+
+  // ผู้ใช้ที่ล็อกอินอยู่ขอรหัส QR ให้มือถือ (ใช้ได้ครั้งเดียว 2 นาที) - เก็บแค่ hash ลงฐานข้อมูล รหัสจริงอยู่ใน QR เท่านั้น
+  async createQrLogin(userId: string): Promise<{ code: string; expiresAt: string }> {
+    const code = randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + QR_TTL_MS);
+    // รหัสเก่าที่หมดอายุ/ใช้แล้วลบทิ้ง (ตารางไม่โต) + ของผู้ใช้คนนี้ที่ยังไม่ใช้ถูกยกเลิก เหลือ QR ล่าสุดใบเดียว
+    await this.prisma.$transaction([
+      this.prisma.loginQrCode.deleteMany({
+        where: { OR: [{ expiresAt: { lt: new Date() } }, { userId, usedAt: null }] },
+      }),
+      this.prisma.loginQrCode.create({ data: { codeHash: hashCode(code), userId, expiresAt } }),
+    ]);
+    return { code, expiresAt: expiresAt.toISOString() };
+  }
+
+  // มือถือส่งรหัสจาก QR มาแลกเป็น token (เส้นทางสาธารณะ ใช้ POST เพื่อไม่ให้ตัวพรีวิวลิงก์ใช้รหัสทิ้ง)
+  async redeemQrLogin(body: unknown, ip = ''): Promise<{ token: string; user: PublicUser }> {
+    const dto = parse(QrRedeemSchema, body);
+    if (ip) {
+      const wait = this.qrFailures.blockedFor(ip);
+      if (wait > 0) throw tooMany(`ลองสแกนผิดหลายครั้งเกินไป กรุณารอ ${waitMinutes(wait)} นาทีแล้วลองใหม่`);
+    }
+    const invalid = () => {
+      if (ip) this.qrFailures.hit(ip);
+      return new UnauthorizedException({ error: 'QR นี้หมดอายุหรือถูกใช้ไปแล้ว กรุณาขอ QR ใหม่จากหน้าเว็บบนคอมพิวเตอร์' });
+    };
+    const codeHash = hashCode(dto.code);
+    // ใช้ updateMany แบบมีเงื่อนไข = สองเครื่องแย่งกันสแกน มีเครื่องเดียวที่ได้ (count 1)
+    const claimed = await this.prisma.loginQrCode.updateMany({
+      where: { codeHash, usedAt: null, expiresAt: { gt: new Date() } },
+      data: { usedAt: new Date() },
+    });
+    if (claimed.count !== 1) throw invalid();
+    const row = await this.prisma.loginQrCode.findUnique({ where: { codeHash }, select: { userId: true } });
+    const user = row ? await this.prisma.user.findUnique({ where: { id: row.userId }, select: USER_SELECT }) : null;
+    if (!user || user.status !== 'APPROVED' || user.roles.length === 0) throw invalid();
+    return { token: signToken(user.id, user.roles, this.secret, TOKEN_TTL_SECONDS), user: toPublicUser(user) };
   }
 }

@@ -1,7 +1,7 @@
 import type { HttpException } from '@nestjs/common';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import type { PrismaService } from '../prisma/prisma.service.js';
-import { AuthService, LOGIN_MAX_FAILURES, REGISTER_MAX_PER_IP } from './auth.service.js';
+import { AuthService, LOGIN_MAX_FAILURES, QR_REDEEM_MAX_FAILURES, REGISTER_MAX_PER_IP } from './auth.service.js';
 import { verifyToken } from './jwt.js';
 import { hashPassword } from './password.js';
 
@@ -148,5 +148,59 @@ describe('AuthService.me - token ใหม่ตาม roles ล่าสุด 
     const { token } = await svc.me('u1');
     const payload = verifyToken(token, SECRET);
     expect(payload!.exp - payload!.iat).toBe(12 * 60 * 60);
+  });
+});
+
+// ล็อกอินมือถือด้วย QR (ผู้ใช้ 2026-12-08) - prisma จำลองในหน่วยความจำ
+function qrSetup(status = 'APPROVED') {
+  const rows = new Map<string, { codeHash: string; userId: string; expiresAt: Date; usedAt: Date | null }>();
+  const loginQrCode = {
+    deleteMany: vi.fn(async () => ({ count: 0 })),
+    create: vi.fn(async ({ data }: { data: { codeHash: string; userId: string; expiresAt: Date } }) => {
+      rows.set(data.codeHash, { ...data, usedAt: null });
+      return data;
+    }),
+    updateMany: vi.fn(async ({ where, data }: { where: { codeHash: string }; data: { usedAt: Date } }) => {
+      const row = rows.get(where.codeHash);
+      if (!row || row.usedAt || row.expiresAt <= new Date()) return { count: 0 };
+      row.usedAt = data.usedAt;
+      return { count: 1 };
+    }),
+    findUnique: vi.fn(async ({ where }: { where: { codeHash: string } }) => rows.get(where.codeHash) ?? null),
+  };
+  const user = { findUnique: vi.fn(async () => ({ ...userRow(), status })) };
+  const prisma = { user, loginQrCode, $transaction: async (ops: Promise<unknown>[]) => Promise.all(ops) } as unknown as PrismaService;
+  return { svc: new AuthService(prisma), rows };
+}
+
+describe('AuthService QR login', () => {
+  it('แลกรหัสได้ครั้งเดียว ครั้งที่สองถูกปฏิเสธ และเก็บเป็น hash ไม่ใช่รหัสจริง', async () => {
+    const { svc, rows } = qrSetup();
+    const { code } = await svc.createQrLogin('u1');
+    expect([...rows.keys()]).not.toContain(code);
+    const first = await svc.redeemQrLogin({ code }, '1.1.1.1');
+    expect(verifyToken(first.token, SECRET)).toMatchObject({ sub: 'u1' });
+    await expect(svc.redeemQrLogin({ code }, '1.1.1.1')).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('รหัสหมดอายุ / ผู้ใช้ถูกระงับ / รหัสมั่ว = 401', async () => {
+    const expired = qrSetup();
+    const { code } = await expired.svc.createQrLogin('u1');
+    for (const row of expired.rows.values()) row.expiresAt = new Date(Date.now() - 1000);
+    await expect(expired.svc.redeemQrLogin({ code }, '1.1.1.1')).rejects.toMatchObject({ status: 401 });
+
+    const disabled = qrSetup('DISABLED');
+    const second = await disabled.svc.createQrLogin('u1');
+    await expect(disabled.svc.redeemQrLogin({ code: second.code }, '1.1.1.1')).rejects.toMatchObject({ status: 401 });
+
+    await expect(qrSetup().svc.redeemQrLogin({ code: 'x'.repeat(43) }, '1.1.1.1')).rejects.toMatchObject({ status: 401 });
+  });
+
+  it('แลกผิดครบกำหนดจาก IP เดียว = 429', async () => {
+    const { svc } = qrSetup();
+    for (let i = 0; i < QR_REDEEM_MAX_FAILURES; i += 1) {
+      await expect(svc.redeemQrLogin({ code: 'y'.repeat(43) }, '3.3.3.3')).rejects.toMatchObject({ status: 401 });
+    }
+    await expect(svc.redeemQrLogin({ code: 'y'.repeat(43) }, '3.3.3.3')).rejects.toMatchObject({ status: 429 });
   });
 });

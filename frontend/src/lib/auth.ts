@@ -140,7 +140,8 @@ export const PUBLIC_PATHS = ['/login', '/register'];
 // หน้าที่เปิดได้ทั้งตอนล็อกอินและไม่ล็อกอิน ไม่มีเมนูของระบบ: /tv = ใบกำกับจากลิงก์ที่เลขาส่งในไลน์ (ผู้ใช้ 2026-11-16)
 // /iv = ใบวางบิลจากลิงก์ดาวน์โหลดที่เลขาส่งในไลน์ (ผู้ใช้ 2026-11-16)
 // สิทธิ์อยู่ที่ token ในลิงก์ ซึ่ง backend ตรวจ (GET /api/secretary/tax-invoice, GET /api/secretary/invoice)
-export const OPEN_PATHS = ['/tv', '/iv'];
+// /qr-login = หน้าที่มือถือเปิดจาก QR ล็อกอิน (ผู้ใช้ 2026-12-08) - เปิดได้แม้ล็อกอินค้างเป็นอีกบัญชี รหัสใน # ของลิงก์ backend เป็นคนตรวจ
+export const OPEN_PATHS = ['/tv', '/iv', '/qr-login'];
 export const isOpenPath = (pathname: string) => OPEN_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`));
 
 const ENTRY_STAFF: UserRole[] = ['ADMIN', 'STAFF_ENTRY'];
