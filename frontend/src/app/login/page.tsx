@@ -72,7 +72,7 @@ function LoginForm() {
       <button type="submit" className="primary auth-submit" disabled={busy}>
         {busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}
       </button>
-      <button type="button" className="auth-submit" onClick={() => setQrOpen((v) => !v)} aria-expanded={qrOpen}>
+      <button type="button" className="secondary auth-submit" onClick={() => setQrOpen((v) => !v)} aria-expanded={qrOpen}>
         {qrOpen ? "ปิด QR" : "ล็อกอินด้วย QR (สแกนด้วยมือถือที่ล็อกอินอยู่)"}
       </button>
       {qrOpen && <QrLoginPanel next={params.get("next")} />}
