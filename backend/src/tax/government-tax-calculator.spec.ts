@@ -109,7 +109,16 @@ describe('calculateGovernmentTax - RY12 motorcycle flat', () => {
     expect(result.reason).toBeNull();
   });
 
-  it('BEV -> ยังไม่มีอัตรา -> MISSING_VERIFIED_RULE, ไม่คืน 0', () => {
+  it('BEV มีอัตรา 50 บาท/ปี (ผู้ใช้ยืนยัน 2026-12-09) -> ไม่ต้องใช้ CC', () => {
+    const rules = baseRules({ motorcycleFlat: [{ fuelGroup: GovTaxFuelGroup.BEV, amount: 50 }] });
+    for (const body of ['รย.12-น้อยกว่า 300cc', 'รย.17-จักรยานยนต์สาธารณะ']) {
+      const result = calculateGovernmentTax({ body, fuel: 'ไฟฟ้า (BEV)', cc: null, weight: null, firstRegistrationDate: null }, INDIVIDUAL, rules);
+      expect(result.amount).toBe(50);
+      expect(result.reason).toBeNull();
+    }
+  });
+
+  it('BEV -> ยังไม่มีอัตรา (ชุดกฎที่ไม่มีแถว BEV) -> MISSING_VERIFIED_RULE, ไม่คืน 0', () => {
     const result = calculateGovernmentTax(
       { body: 'รย.12-300-799cc', fuel: 'ไฟฟ้า (BEV)', cc: null, weight: null, firstRegistrationDate: null },
       INDIVIDUAL,

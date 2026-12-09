@@ -95,11 +95,19 @@ export function rateAmountExVat(rate: Pick<RateRow, 'amount' | 'vatInclusive'>):
 // registrationProvince / bodyPrefix (ผู้ใช้ 2026-10-09): แถวที่ระบุจังหวัด/ประเภทรถจับคู่เฉพาะรถที่ตรง และชนะแถวทั่วไปเสมอ
 // (เรียงความเจาะจงก่อน แล้วค่อย sortOrder) - บัญชีไม่ต้องเรียงแถวสมุทรปราการไว้บนสุดเอง
 const specificity = (r: RateRow) => (r.registrationProvince ? 2 : 0) + (r.bodyPrefix ? 1 : 0);
+// มอเตอร์ไซค์ไฟฟ้า (BEV) ไม่มี CC (ผู้ใช้ 2026-12-09: ราคาเท่า "ต่ำกว่า 300 CC") - ใช้ CC 0 เฉพาะตอนจับคู่ราคา จึงเข้าแถวที่ไม่มี ccMin
+// และ ccMax <= 300 ของลูกค้า (แถวที่ ccMin > 0 เช่น "150-299" ไม่จับคู่ - ตอนตรวจ 2026-12-09 ไม่มีลูกค้าใดแบ่งแถวแบบนี้) ค่า CC ของรถยังเป็นว่าง
+export function rateCcOf(vehicle: { isMoto: boolean; cc: number | null; fuel?: string | null }): number | null {
+  if (vehicle.cc === null && vehicle.isMoto && vehicle.fuel === 'ไฟฟ้า (BEV)') return 0;
+  return vehicle.cc;
+}
+
 export function suggestRate(
   rates: RateRow[],
-  vehicle: { isMoto: boolean; cc: number | null; chassis?: string | null; registrationProvince?: string | null; body?: string | null },
+  vehicle: { isMoto: boolean; cc: number | null; fuel?: string | null; chassis?: string | null; registrationProvince?: string | null; body?: string | null },
 ): RateRow | null {
   const kind = vehicle.isMoto ? 'MOTO' : 'CAR';
+  const cc = rateCcOf(vehicle);
   const chassis = (vehicle.chassis ?? '').toUpperCase();
   const sorted = [...rates].sort((a, b) => specificity(b) - specificity(a) || a.sortOrder - b.sortOrder);
   for (const r of sorted) {
@@ -108,9 +116,9 @@ export function suggestRate(
     if (r.registrationProvince && r.registrationProvince !== (vehicle.registrationProvince ?? '')) continue;
     if (r.bodyPrefix && !(vehicle.body ?? '').startsWith(r.bodyPrefix)) continue;
     if (r.ccMin !== null || r.ccMax !== null) {
-      if (vehicle.cc === null) continue;
-      if (r.ccMin !== null && vehicle.cc < r.ccMin) continue;
-      if (r.ccMax !== null && vehicle.cc >= r.ccMax) continue;
+      if (cc === null) continue;
+      if (r.ccMin !== null && cc < r.ccMin) continue;
+      if (r.ccMax !== null && cc >= r.ccMax) continue;
     }
     if (r.chassisPrefix && !chassis.startsWith(r.chassisPrefix.toUpperCase())) continue;
     return r;

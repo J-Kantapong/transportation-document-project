@@ -82,6 +82,17 @@ describe('suggestRate', () => {
   it('รถที่ไม่มี CC ไม่จับคู่กับแถวที่กำหนดช่วง CC', () => {
     expect(suggestRate(rates, { isMoto: true, cc: null })).toBeNull();
   });
+  // ผู้ใช้ 2026-12-09: มอเตอร์ไซค์ไฟฟ้าไม่มี CC ราคาเท่า "ต่ำกว่า 300 CC" - ใช้ CC 0 ตอนจับคู่ (ลูกค้าจริงมีแถว 0-300 แถวเดียว)
+  it('มอเตอร์ไซค์ไฟฟ้า (BEV) ไม่มี CC จับคู่แถวที่ ccMax <= 300 และไม่มี ccMin', () => {
+    const under300 = [rate({ id: 'u300', vehicleKind: 'MOTO', ccMax: 300, amount: 520 }), rate({ id: 'big', vehicleKind: 'MOTO', ccMin: 300, amount: 790, sortOrder: 1 })];
+    expect(suggestRate(under300, { isMoto: true, cc: null, fuel: 'ไฟฟ้า (BEV)' })?.id).toBe('u300');
+    expect(suggestRate(under300, { isMoto: true, cc: null, fuel: 'เบนซิน' })).toBeNull();
+    expect(suggestRate(under300, { isMoto: true, cc: null, fuel: null })).toBeNull();
+    expect(suggestRate(under300, { isMoto: false, cc: null, fuel: 'ไฟฟ้า (BEV)' })).toBeNull();
+    // แถวที่มี ccMin > 0 ไม่จับคู่ (บัญชีเลือกเอง) และรถที่มี CC จริงยังใช้ CC จริง
+    expect(suggestRate([rate({ id: 'mid', vehicleKind: 'MOTO', ccMin: 150, ccMax: 300, amount: 440 })], { isMoto: true, cc: null, fuel: 'ไฟฟ้า (BEV)' })).toBeNull();
+    expect(suggestRate(under300, { isMoto: true, cc: 450, fuel: 'ไฟฟ้า (BEV)' })?.id).toBe('big');
+  });
   // ผู้ใช้ 2026-10-09 (บางบ่ออารียนต์): จดสมุทรปราการ 935 / ป้ายเหลือง รย.17 1,400 ชนะราคาหลักทั่วไป แม้แถวอยู่ท้ายตาราง
   it('แถวที่ระบุจังหวัด/ประเภทรถชนะแถวทั่วไป และจับคู่เฉพาะรถที่ตรง', () => {
     const withProvince = [
