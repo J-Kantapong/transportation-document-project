@@ -4,6 +4,9 @@ import { OverviewService } from '../overview/overview.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { buildIntakeCard, buildMonthStatusCard, buildUndoConfirm, daysLeftInMonth, monthEndReminderText, parseAccountingCommand, parseBillPostback } from '../monthly-accounting/line-intake.js';
 import { MonthlyAccountingService } from '../monthly-accounting/monthly-accounting.service.js';
+import { buildCertCard } from '../monthly-accounting/wht-card.js';
+import { WhtIntakeService } from '../monthly-accounting/wht-intake.service.js';
+import { parseCertPostback } from '../monthly-accounting/wht-match.js';
 import { aiChatEnabled, forcedAiQuestion, looksLikeQuestion, messagesToText, splitReply } from './ai-chat.js';
 import { AiChatService } from './ai-chat.service.js';
 import { parseCommand, type Command } from './commands.js';
@@ -46,6 +49,7 @@ export class SecretaryService {
     private readonly lookup: LookupService,
     private readonly ai: AiChatService,
     private readonly accounting: MonthlyAccountingService,
+    private readonly wht: WhtIntakeService,
   ) {}
 
   // ที่อยู่เว็บสำหรับลิงก์ในการ์ด (ใช้ FRONTEND_ORIGIN ถ้าตั้งไว้เป็น URL จริง - ไม่ตั้ง = การ์ดไม่มีลิงก์)
@@ -182,8 +186,9 @@ export class SecretaryService {
       const isImage = event.type === 'message' && event.message?.type === 'image' && !!event.message.id;
       const isBillFile = isFile && /\.(pdf|jpe?g|png)$/i.test(event.message?.fileName ?? '');
       const billPostback = event.type === 'postback' ? parseBillPostback(event.postback?.data) : null;
+      const certPostback = event.type === 'postback' ? parseCertPostback(event.postback?.data) : null;
       const postback = event.type === 'postback' ? parseStatementPostback(event.postback?.data) : null;
-      if (!isText && !isFile && !isImage && !postback && !billPostback) continue;
+      if (!isText && !isFile && !isImage && !postback && !billPostback && !certPostback) continue;
 
       let messages: LineMessage[];
       try {
@@ -191,6 +196,8 @@ export class SecretaryService {
           const answer = await this.receiveBill(event);
           if (!answer) continue; // รูปในชุดยังมาไม่ครบ - ตอบทีเดียวตอนครบ
           messages = answer;
+        } else if (certPostback) {
+          messages = [textMessage(certPostback.action === 'ok' ? await this.wht.confirm(certPostback.billId, certPostback.tvNos) : await this.wht.fill(certPostback.billId, certPostback.certId))];
         } else if (billPostback) messages = await this.billButton(billPostback.action, billPostback.batch);
         else if (postback) messages = await this.statements.handlePostback(postback);
         else if (isFile && !/\.csv$/i.test(event.message?.fileName ?? '')) messages = [textMessage('รับไฟล์ .csv (รายการเดินบัญชีจาก K BIZ) หรือรูป / PDF ของบิลซื้อ')];
@@ -225,7 +232,10 @@ export class SecretaryService {
     if (!complete) return null;
     await showLoading(60).catch(() => undefined);
     const result = await this.accounting.finishLineBatch(batch);
-    return [buildIntakeCard({ batch, ...result, baseUrl: this.baseUrl() })];
+    // 50 ทวิ ที่ปนมา = การ์ดแยกใบละ 1 (ไลน์ตอบได้ครั้งละไม่เกิน 5 ข้อความ)
+    const certCards = await Promise.all(result.certificates.slice(0, 4).map(async (id) => buildCertCard(await this.wht.propose(id), this.baseUrl())));
+    const onlyCerts = certCards.length > 0 && result.bills.length === 0 && result.skipped.length === 0;
+    return [...(onlyCerts ? [] : [buildIntakeCard({ batch, ...result, baseUrl: this.baseUrl() })]), ...certCards];
   }
 
   private async billButton(action: 'prev' | 'undo' | 'undogo', batch: string): Promise<LineMessage[]> {

@@ -6,6 +6,7 @@ import type { AiChatService } from './ai-chat.service.js';
 import type { LineMessage } from './line-client.js';
 import type { LookupService } from './lookup.service.js';
 import type { NotesService } from './notes.service.js';
+import type { WhtIntakeService } from '../monthly-accounting/wht-intake.service.js';
 import type { MonthlyAccountingService } from '../monthly-accounting/monthly-accounting.service.js';
 import { SecretaryService } from './secretary.service.js';
 import type { StatementService } from './statement.service.js';
@@ -98,6 +99,7 @@ describe('SecretaryService.answerText กับ AI', () => {
       { run: lookupRun } as unknown as LookupService,
       { ask, reset } as unknown as AiChatService,
       {} as MonthlyAccountingService,
+      {} as WhtIntakeService,
     );
     vi.spyOn(s, 'answer').mockImplementation((c) => Promise.resolve([{ type: 'text', text: `คำสั่ง ${c}` }]));
   });

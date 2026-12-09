@@ -64,6 +64,15 @@ A customer 50 ทวิ recorded this month (`WhtCertificate.createdAt`, Bangkok
 - Web page: `/accounting/monthly?month=YYYY-MM` opens that month (card links); LINE bills show "ส่งจากไลน์".
 - Live LINE not tested (needs the real channel); batching, page merge, month move, duplicate refusal, move back and cancel were run against the dev DB without AI on 2026-12-10.
 
+## 50 ทวิ from customers through LINE (built 2026-12-10)
+
+- Send a photo / PDF of a 50 ทวิ to the secretary chat, alone or mixed with purchase bills. The bill reader now also answers `documentType = "WHT_CERTIFICATE"` plus `whtAmount` (payer in seller fields, our company in buyer fields, certificate no. in billNo, pay date in billDate, paid amount in base/total).
+- `finishLineBatch` takes such rows out of purchase bills (soft cancel "เป็น 50 ทวิ ที่ลูกค้าส่งมา ไม่ใช่บิลซื้อ", file kept) and the secretary answers one card per certificate (`wht-card.ts`). A 50 ทวิ uploaded on the web purchase-bill page gets a red check telling the user to cancel it there.
+- Matching (`wht-match.ts`, no AI): customers with the payer's tax ID; their TVs ISSUED, WHT > 0, no certificate yet; every set of up to 8 of the newest 18 whose WHT adds up to the certificate's exactly. Ranked by paid amount = service total (within 1 baht), then date = TV issue date, then fewer TVs; when some set matches the paid amount the others are dropped. Up to 3 options shown.
+- Nothing is saved until the user presses บันทึก (postback `wt|ok|<bill id>|<TV nos>`), which calls `TaxInvoiceService.createCertificate` (PAPER, number, date, amount, file, note "ส่งจากไลน์") - the same as the web.
+- The same certificate sent again (same customer + WHT amount, and same number or same service total) = "บันทึกไว้แล้ว"; if the stored one lacks number / date, a button `wt|fill|<bill id>|<cert id>` fills them (never overwrites; audited).
+- Checked 2026-12-10: the 3 sample certificates from the user match TV2026-144 / 143 / 149 on production data (read-only, unit test with the real amounts); the whole flow ran on the dev DB with a simulated reading (record, repeat, cancel). The AI reading of a real 50 ทวิ is not tested yet (no working local key).
+
 ## Wording
 
 Plain Thai the owner uses, no "AI" in user-facing text (user 2026-12-09): e.g. "กำลังอ่านบิล", "ดูช่องนี้อีกที", levels shown as มีปัญหา / ต้องตรวจ / เรียบร้อย.

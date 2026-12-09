@@ -121,10 +121,10 @@ const totalsLine = (t: MonthTotals) =>
   (t.toCheck ? ` · ต้องตรวจ ${t.toCheck}` : '') +
   (t.reading ? ` · กำลังอ่าน ${t.reading}` : '');
 
-function uriButton(label: string, uri: string, primary = false) {
+export function uriButton(label: string, uri: string, primary = false) {
   return { type: 'button', style: primary ? 'primary' : 'secondary', height: 'sm', action: { type: 'uri', label: label.slice(0, 20), uri } };
 }
-function postback(label: string, data: string, primary = false) {
+export function postback(label: string, data: string, primary = false) {
   return { type: 'button', style: primary ? 'primary' : 'secondary', height: 'sm', action: { type: 'postback', label: label.slice(0, 20), data, displayText: label } };
 }
 

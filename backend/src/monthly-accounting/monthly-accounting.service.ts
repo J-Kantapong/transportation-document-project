@@ -22,6 +22,7 @@ import { PURCHASE_BILL_EXTRACTOR, type PurchaseBillExtraction, type PurchaseBill
 import { PDFDocument } from 'pdf-lib';
 import { bangkokToday } from '../overview/overview-calculator.js';
 import { monthsBetween, monthText, shiftMonth } from './line-intake.js';
+import { isWhtCertificate, WhtIntakeService } from './wht-intake.service.js';
 
 // ชุดส่งบัญชีประจำเดือน (ผู้ใช้ 2026-12-09) - บิลซื้อ + เอกสารอื่นๆ + ล็อกเดือนที่ส่งแล้ว
 // ฝั่งขาย / เงินเดือน / 50 ทวิ ดึงจาก API เดิมบนหน้าเว็บ (ไม่ซ้ำที่นี่)
@@ -119,6 +120,7 @@ export class MonthlyAccountingService implements OnApplicationBootstrap {
     private readonly prisma: PrismaService,
     @Inject(RECEIPT_STORAGE) private readonly storage: ReceiptStorage,
     @Inject(PURCHASE_BILL_EXTRACTOR) private readonly extractor: PurchaseBillExtractor,
+    private readonly wht: WhtIntakeService,
   ) {}
 
   get aiEnabled() {
@@ -409,6 +411,13 @@ export class MonthlyAccountingService implements OnApplicationBootstrap {
     const state = this.lineBatches.get(batch);
     this.lineBatches.delete(batch);
     if (state) await Promise.all(state.reads);
+    // 50 ทวิ ที่ส่งปนมา (ผู้ใช้ 2026-12-10): ออกจากบิลซื้อ แล้วไปจับคู่ TV แยก
+    const certificates: string[] = [];
+    for (const r of await this.batchBills(batch)) {
+      if (!isWhtCertificate(r)) continue;
+      await this.wht.takeOut(r.id);
+      certificates.push(r.id);
+    }
     const merged = await this.mergeBatchPages(batch);
     await this.placeBatchByBillDate(batch);
     const rows = await this.batchBills(batch);
@@ -420,7 +429,7 @@ export class MonthlyAccountingService implements OnApplicationBootstrap {
       .filter((b): b is NonNullable<typeof b> => !!b)
       .map((b) => ({ ...b, pages: merged.pages.get(b.id) }));
     const totals = await Promise.all((months.length ? months : [await this.openMonthFrom(bangkokToday().slice(0, 7))]).map((m) => this.monthTotals(m)));
-    return { bills, skipped: state?.skipped ?? [], merged: merged.count, totals };
+    return { bills, skipped: state?.skipped ?? [], merged: merged.count, totals, certificates };
   }
 
   private batchBills(batch: string) {
@@ -701,6 +710,12 @@ export class MonthlyAccountingService implements OnApplicationBootstrap {
       updatedAt: b.updatedAt.toISOString(),
     };
     const checks = checkPurchaseBill({ ...dto, uncertainFields: storedExtractionUncertain(b) }, duplicates);
+    // 50 ทวิ ที่อัพเข้าหน้าบิลซื้อ: ไม่ใช่บิลซื้อ - ยกเลิกแล้วส่งรูปเข้าไลน์เลขา หรือแนบที่หน้า 50 ทวิ
+    if (dto.documentType === 'WHT_CERTIFICATE') {
+      checks.issues.unshift({ code: 'wht-certificate', level: 'error', text: 'นี่คือ 50 ทวิ ไม่ใช่บิลซื้อ - ยกเลิกแถวนี้ แล้วแนบที่หน้าติดตาม 50 ทวิ หรือส่งรูปเข้าไลน์เลขา' });
+      checks.level = 'error';
+      checks.inPurchaseTax = false;
+    }
     return { ...dto, checks };
   }
 
