@@ -57,6 +57,23 @@ export const authApi = {
     request<{ token: string; user: AuthUser }>('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
   // token = token ใหม่ที่มี roles ล่าสุด หมดอายุเวลาเดิม (AppShell เก็บแทนเมื่อ Admin เปลี่ยนบทบาท)
   me: () => request<{ user: AuthUser; token?: string }>('/api/auth/me'),
+  // ล็อกอินมือถือด้วย QR (ผู้ใช้ 2026-12-08): qrCreate = เครื่องที่ล็อกอินอยู่ขอรหัสใช้ครั้งเดียว 2 นาที · qrRedeem = มือถือแลกรหัสเป็น token
+  qrCreate: () => request<{ code: string; expiresAt: string }>('/api/auth/qr', { method: 'POST' }),
+  qrRedeem: (code: string) =>
+    request<{ token: string; user: AuthUser }>('/api/auth/qr/redeem', { method: 'POST', body: JSON.stringify({ code }) }),
+  // หน้า login แสดง QR (ผู้ใช้ 2026-12-08): qrRequest/qrPoll = เครื่องที่ยังไม่ล็อกอิน · qrDescribe/qrApprove = มือถือที่ล็อกอินอยู่
+  qrRequest: () => request<{ id: string; secret: string; expiresAt: string }>('/api/auth/qr/request', { method: 'POST' }),
+  qrPoll: (id: string, secret: string) =>
+    request<{ status: 'PENDING' | 'EXPIRED' } | { status: 'APPROVED'; token: string; user: AuthUser }>('/api/auth/qr/poll', {
+      method: 'POST',
+      body: JSON.stringify({ id, secret }),
+    }),
+  qrDescribe: (id: string) =>
+    request<{ ip: string | null; device: string | null; createdAt: string }>('/api/auth/qr/request/describe', {
+      method: 'POST',
+      body: JSON.stringify({ id }),
+    }),
+  qrApprove: (id: string) => request<{ ok: true }>('/api/auth/qr/request/approve', { method: 'POST', body: JSON.stringify({ id }) }),
   changePassword: (data: { currentPassword: string; password: string; confirmPassword: string }) =>
     request<{ ok: true }>('/api/auth/change-password', { method: 'POST', body: JSON.stringify(data) }),
 

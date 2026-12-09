@@ -6,7 +6,8 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 import { FocusVehicleRow } from "./FocusVehicleRow";
 import { OldJobFlowBar } from "./OldJobFlowBar";
-import { ChangePasswordDialog } from "./ChangePasswordDialog";import {
+import { ChangePasswordDialog } from "./ChangePasswordDialog";
+import { MobileLoginDialog } from "./MobileLoginDialog";import {
   type RegistrationSubtask,
   NEW_VEHICLE_SUBTASKS,
   OTHER_SUBTASKS,
@@ -152,6 +153,7 @@ export function AppShell({ children }: { children: ReactNode }) {
   const [open, setOpen] = useState(false);
   const [user, setUser] = useState<AuthUser | null>(null);
   const [passwordOpen, setPasswordOpen] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
   // หน้า /tv (ใบกำกับจากลิงก์ในไลน์) ก็ไม่มีเมนูของระบบเหมือนหน้า login
   const isPublic = PUBLIC_PATHS.some((p) => pathname === p || pathname.startsWith(`${p}/`)) || isOpenPath(pathname);
 
@@ -307,6 +309,9 @@ export function AppShell({ children }: { children: ReactNode }) {
             </div>
           </div>
           <div className="profile-actions">
+            <button type="button" className="text-button" onClick={() => setQrOpen(true)}>
+              ล็อกอินมือถือ
+            </button>
             <button type="button" className="text-button" onClick={() => setPasswordOpen(true)}>
               เปลี่ยนรหัสผ่าน
             </button>
@@ -346,6 +351,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
       </main>
       <ChangePasswordDialog open={passwordOpen} onClose={() => setPasswordOpen(false)} />
+      <MobileLoginDialog open={qrOpen} onClose={() => setQrOpen(false)} />
     </>
   );
 }

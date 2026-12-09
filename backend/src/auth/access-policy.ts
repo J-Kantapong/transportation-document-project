@@ -24,7 +24,7 @@ interface Rule {
 
 // เรียงจากเจาะจงมากไปน้อย - ใช้กฎแรกที่ตรง
 const RULES: Rule[] = [
-  { pattern: /^\/api\/auth\/(login|register)$/, access: 'PUBLIC' },
+  { pattern: /^\/api\/auth\/(login|register|qr\/redeem|qr\/request|qr\/poll)$/, access: 'PUBLIC' },
   { pattern: /^\/api\/auth(\/|$)/, access: 'ANY_USER' },
   // เลขาส่วนตัว (ผู้ใช้ 2026-10-07): webhook ของ LINE และ run (ตัวตั้งเวลา GitHub Actions) เปิดสาธารณะเพราะไม่มี token ของระบบ - ตรวจลายเซ็น/กุญแจใน SecretaryController
   // (ไม่ผ่านลายเซ็นตอบ 401 ก่อนแตะข้อมูล) · route อื่นใน /api/secretary ถ้ามีในอนาคต = ADMIN เท่านั้น

@@ -1,4 +1,5 @@
 import { BadRequestException, ForbiddenException, HttpException, HttpStatus, Injectable, UnauthorizedException } from '@nestjs/common';
+import { createHash, randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { AttemptLimiter, waitMinutes } from './attempt-limiter.js';
@@ -17,6 +18,11 @@ export const LOGIN_MAX_FAILURES = 5;
 const LOGIN_WINDOW_MS = 15 * 60_000;
 export const REGISTER_MAX_PER_IP = 20;
 const REGISTER_WINDOW_MS = 60 * 60_000;
+// ล็อกอินมือถือด้วย QR (ผู้ใช้ 2026-12-08): รหัสใช้ได้ครั้งเดียว อายุ 2 นาที / แลกรหัสผิด 20 ครั้งใน 15 นาทีต่อ IP = รอ
+export const QR_TTL_MS = 2 * 60_000;
+export const QR_REDEEM_MAX_FAILURES = 20;
+export const QR_REQUEST_MAX_PER_IP = 30; // ขอ QR จากหน้า login ต่อ IP ต่อ 15 นาที
+const hashCode = (code: string) => createHash('sha256').update(code).digest('hex');
 
 // hash หลอกรูปแบบเดียวกับของจริง: อีเมลที่ไม่มีในระบบก็คำนวณ scrypt เท่ากัน จับเวลาตอบแล้วเดาไม่ได้ว่าอีเมลไหนมีบัญชี
 const DUMMY_HASH = `scrypt$${'0'.repeat(32)}$${'0'.repeat(128)}`;
@@ -51,6 +57,11 @@ const RegisterSchema = z
   ])
   .refine((v) => v.password === v.confirmPassword, { message: 'รหัสผ่านทั้งสองช่องไม่ตรงกัน' });
 
+const QrRedeemSchema = z.object({ code: z.string().trim().min(20, 'รหัส QR ไม่ถูกต้อง').max(100, 'รหัส QR ไม่ถูกต้อง') });
+
+const QrIdSchema = z.object({ id: z.string().trim().min(10, 'QR ไม่ถูกต้อง').max(60, 'QR ไม่ถูกต้อง') });
+const QrPollSchema = QrIdSchema.extend({ secret: z.string().trim().min(20, 'QR ไม่ถูกต้อง').max(100, 'QR ไม่ถูกต้อง') });
+
 const LoginSchema = z.object({ email, password: z.string().min(1, 'กรุณากรอกรหัสผ่าน') });
 
 const ChangePasswordSchema = z
@@ -68,6 +79,9 @@ export class AuthService {
   private readonly secret = authSecret();
   private readonly loginFailures = new AttemptLimiter(LOGIN_MAX_FAILURES, LOGIN_WINDOW_MS);
   private readonly registrations = new AttemptLimiter(REGISTER_MAX_PER_IP, REGISTER_WINDOW_MS);
+
+  private readonly qrRequests = new AttemptLimiter(QR_REQUEST_MAX_PER_IP, LOGIN_WINDOW_MS);
+  private readonly qrFailures = new AttemptLimiter(QR_REDEEM_MAX_FAILURES, LOGIN_WINDOW_MS);
 
   constructor(private readonly prisma: PrismaService) {}
 
@@ -141,5 +155,101 @@ export class AuthService {
     if (!user || !(await verifyPassword(dto.currentPassword, user.passwordHash))) throw bad('รหัสผ่านเดิมไม่ถูกต้อง');
     await this.prisma.user.update({ where: { id: userId }, data: { passwordHash: await hashPassword(dto.password) } });
     return { ok: true };
+  }
+
+  // ผู้ใช้ที่ล็อกอินอยู่ขอรหัส QR ให้มือถือ (ใช้ได้ครั้งเดียว 2 นาที) - เก็บแค่ hash ลงฐานข้อมูล รหัสจริงอยู่ใน QR เท่านั้น
+  async createQrLogin(userId: string): Promise<{ code: string; expiresAt: string }> {
+    const code = randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + QR_TTL_MS);
+    // รหัสเก่าที่หมดอายุ/ใช้แล้วลบทิ้ง (ตารางไม่โต) + ของผู้ใช้คนนี้ที่ยังไม่ใช้ถูกยกเลิก เหลือ QR ล่าสุดใบเดียว
+    await this.prisma.$transaction([
+      this.prisma.loginQrCode.deleteMany({
+        where: { OR: [{ expiresAt: { lt: new Date() } }, { userId, usedAt: null }] },
+      }),
+      this.prisma.loginQrCode.create({ data: { codeHash: hashCode(code), userId, expiresAt } }),
+    ]);
+    return { code, expiresAt: expiresAt.toISOString() };
+  }
+
+  // มือถือส่งรหัสจาก QR มาแลกเป็น token (เส้นทางสาธารณะ ใช้ POST เพื่อไม่ให้ตัวพรีวิวลิงก์ใช้รหัสทิ้ง)
+  async redeemQrLogin(body: unknown, ip = ''): Promise<{ token: string; user: PublicUser }> {
+    const dto = parse(QrRedeemSchema, body);
+    if (ip) {
+      const wait = this.qrFailures.blockedFor(ip);
+      if (wait > 0) throw tooMany(`ลองสแกนผิดหลายครั้งเกินไป กรุณารอ ${waitMinutes(wait)} นาทีแล้วลองใหม่`);
+    }
+    const invalid = () => {
+      if (ip) this.qrFailures.hit(ip);
+      return new UnauthorizedException({ error: 'QR นี้หมดอายุหรือถูกใช้ไปแล้ว กรุณาขอ QR ใหม่จากหน้าเว็บบนคอมพิวเตอร์' });
+    };
+    const codeHash = hashCode(dto.code);
+    // ใช้ updateMany แบบมีเงื่อนไข = สองเครื่องแย่งกันสแกน มีเครื่องเดียวที่ได้ (count 1)
+    const claimed = await this.prisma.loginQrCode.updateMany({
+      where: { codeHash, usedAt: null, expiresAt: { gt: new Date() } },
+      data: { usedAt: new Date() },
+    });
+    if (claimed.count !== 1) throw invalid();
+    const row = await this.prisma.loginQrCode.findUnique({ where: { codeHash }, select: { userId: true } });
+    const user = row ? await this.prisma.user.findUnique({ where: { id: row.userId }, select: USER_SELECT }) : null;
+    if (!user || user.status !== 'APPROVED' || user.roles.length === 0) throw invalid();
+    return { token: signToken(user.id, user.roles, this.secret, TOKEN_TTL_SECONDS), user: toPublicUser(user) };
+  }
+
+  // --- หน้า login ขอ QR ให้มือถือที่ล็อกอินอยู่ยืนยัน ---
+  // เครื่องที่ยังไม่ล็อกอินเรียก (สาธารณะ จำกัดต่อ IP) ได้ id (ใส่ใน QR) + secret (เก็บในเครื่องนั้น ใช้รอผลและแลก token)
+  async createQrRequest(ip = '', agent = ''): Promise<{ id: string; secret: string; expiresAt: string }> {
+    if (ip) {
+      const wait = this.qrRequests.blockedFor(ip);
+      if (wait > 0) throw tooMany(`ขอ QR หลายครั้งเกินไป กรุณารอ ${waitMinutes(wait)} นาทีแล้วลองใหม่`);
+      this.qrRequests.hit(ip);
+    }
+    const secret = randomBytes(32).toString('base64url');
+    const expiresAt = new Date(Date.now() + QR_TTL_MS);
+    await this.prisma.loginQrRequest.deleteMany({ where: { expiresAt: { lt: new Date(Date.now() - 60 * 60_000) } } });
+    const row = await this.prisma.loginQrRequest.create({
+      data: { secretHash: hashCode(secret), requestedIp: ip || null, requestedAgent: agent.slice(0, 200) || null, expiresAt },
+      select: { id: true },
+    });
+    return { id: row.id, secret, expiresAt: expiresAt.toISOString() };
+  }
+
+  // มือถือที่ล็อกอินอยู่เปิดหน้ายืนยันแล้วดูว่าคำขอมาจากไหน (กันถูกหลอกให้สแกน QR ของคนอื่น)
+  async describeQrRequest(body: unknown): Promise<{ ip: string | null; device: string | null; createdAt: string }> {
+    const { id } = parse(QrIdSchema, body);
+    const row = await this.prisma.loginQrRequest.findUnique({ where: { id } });
+    if (!row || row.claimedAt || row.approvedUserId || row.expiresAt <= new Date()) {
+      throw bad('QR นี้หมดอายุหรือถูกใช้ไปแล้ว กรุณาให้ผู้ขอสร้าง QR ใหม่');
+    }
+    return { ip: row.requestedIp, device: row.requestedAgent, createdAt: row.createdAt.toISOString() };
+  }
+
+  async approveQrRequest(userId: string, body: unknown): Promise<{ ok: true }> {
+    const { id } = parse(QrIdSchema, body);
+    const done = await this.prisma.loginQrRequest.updateMany({
+      where: { id, approvedUserId: null, claimedAt: null, expiresAt: { gt: new Date() } },
+      data: { approvedUserId: userId, approvedAt: new Date() },
+    });
+    if (done.count !== 1) throw bad('QR นี้หมดอายุหรือถูกใช้ไปแล้ว กรุณาให้ผู้ขอสร้าง QR ใหม่');
+    return { ok: true };
+  }
+
+  // เครื่องที่ขอ QR ถามผลทุกไม่กี่วินาที: PENDING / EXPIRED / ได้ token (แลกได้ครั้งเดียว)
+  async pollQrRequest(body: unknown): Promise<{ status: 'PENDING' | 'EXPIRED' } | { status: 'APPROVED'; token: string; user: PublicUser }> {
+    const dto = parse(QrPollSchema, body);
+    const row = await this.prisma.loginQrRequest.findUnique({ where: { id: dto.id } });
+    if (!row || row.secretHash !== hashCode(dto.secret) || row.claimedAt || (!row.approvedUserId && row.expiresAt <= new Date())) {
+      return { status: 'EXPIRED' };
+    }
+    if (!row.approvedUserId) return { status: 'PENDING' };
+    const claimed = await this.prisma.loginQrRequest.updateMany({
+      where: { id: row.id, claimedAt: null, approvedUserId: { not: null } },
+      data: { claimedAt: new Date() },
+    });
+    if (claimed.count !== 1) return { status: 'EXPIRED' };
+    // อนุมัติแล้วแต่รอแลก token นานเกิน 2 นาทีหลังกดยืนยัน = ไม่ให้เข้า
+    if (!row.approvedAt || Date.now() - row.approvedAt.getTime() > QR_TTL_MS) return { status: 'EXPIRED' };
+    const user = await this.prisma.user.findUnique({ where: { id: row.approvedUserId }, select: USER_SELECT });
+    if (!user || user.status !== 'APPROVED' || user.roles.length === 0) return { status: 'EXPIRED' };
+    return { status: 'APPROVED', token: signToken(user.id, user.roles, this.secret, TOKEN_TTL_SECONDS), user: toPublicUser(user) };
   }
 }
