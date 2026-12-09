@@ -44,8 +44,8 @@ async function openFile(path: string) {
 
 const money = (n: number | null) => (n === null ? "-" : formatMoney(n));
 
-export function MonthlyAccountingPage() {
-  const [month, setMonth] = useState(todayIso().slice(0, 7));
+export function MonthlyAccountingPage({ initialMonth }: { initialMonth?: string } = {}) {
+  const [month, setMonth] = useState(initialMonth ?? todayIso().slice(0, 7));
   const [data, setData] = useState<AccountingMonthData | null>(null);
   const [sources, setSources] = useState<MonthSources | null>(null);
   const [error, setError] = useState("");
@@ -343,7 +343,7 @@ export function MonthlyAccountingPage() {
                 )}
               </div>
             </div>
-            {!locked && <p className="muted" style={{ padding: "0 23px", marginTop: 0 }}>ลากไฟล์มาวางตรงนี้ได้ ทีละหลายไฟล์ ระบบจะอ่านบิลให้ แล้วเช็คว่าเป็นชื่อบริษัท VAT ถูก และไม่ซ้ำ</p>}
+            {!locked && <p className="muted" style={{ padding: "0 23px", marginTop: 0 }}>ลากไฟล์มาวางตรงนี้ได้ ทีละหลายไฟล์ หรือถ่ายรูปส่งเข้าไลน์เลขาก็ได้ ระบบจะอ่านบิลให้ แล้วเช็คว่าเป็นชื่อบริษัท VAT ถูก และไม่ซ้ำ</p>}
             {bills.length > 0 && (
               <p className="muted" style={{ padding: "0 23px" }}>
                 เข้าภาษีซื้อ {totals.inTaxCount} ใบ · ก่อน VAT {formatMoney(totals.base)} · VAT {formatMoney(totals.vat)} · รวม {formatMoney(totals.total)}
@@ -495,6 +495,7 @@ function BillRow({
           ก่อน VAT {money(b.baseAmount)} · VAT {money(b.vatAmount)} · รวม {money(b.totalAmount)}
           {b.buyerName && <> · ผู้ซื้อ {b.buyerName}</>}
           {b.source === "MANUAL" && <> · กรอกเอง</>}
+          {b.source === "LINE" && <> · ส่งจากไลน์</>}
         </div>
       )}
       {b.checks.issues.filter((i) => i.code !== "reading").length > 0 && (
