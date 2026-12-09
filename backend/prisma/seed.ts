@@ -249,11 +249,11 @@ async function seedGovernmentTaxMotorcycleFlat() {
     create: { fuelGroup: GovTaxFuelGroup.HEV, amount: 100, status: GovTaxRuleStatus.VERIFIED, active: true, note: "ผู้ใช้ยืนยันให้ใช้ 100 บาทเหมือน ICE" },
     update: { amount: 100, status: GovTaxRuleStatus.VERIFIED, active: true },
   });
-  // RY12 BEV: กฎแยกต่างหาก ยังไม่มีข้อมูล - เตรียมแถวไว้เฉยๆ รอผู้ใช้ให้เงื่อนไข
+  // RY12 BEV: ผู้ใช้ยืนยัน 2026-12-09 ให้ใช้ 50 บาท/ปี (มาตรการลด 80% เหลือ 10 บาท หมดอายุ 2025-11-10) - VERIFIED+active
   await prisma.governmentTaxMotorcycleFlat.upsert({
     where: { fuelGroup: GovTaxFuelGroup.BEV },
-    create: { fuelGroup: GovTaxFuelGroup.BEV, amount: null, note: "รอกฎภาษีรถจักรยานยนต์ไฟฟ้าแยกต่างหาก" },
-    update: {},
+    create: { fuelGroup: GovTaxFuelGroup.BEV, amount: 50, status: GovTaxRuleStatus.VERIFIED, active: true, note: "ผู้ใช้ยืนยัน 2026-12-09: 50 บาท/ปี" },
+    update: { amount: 50, status: GovTaxRuleStatus.VERIFIED, active: true },
   });
 }
 

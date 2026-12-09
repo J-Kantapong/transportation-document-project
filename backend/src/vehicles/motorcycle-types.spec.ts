@@ -24,6 +24,13 @@ describe('รย.17 จักรยานยนต์สาธารณะ', () 
     expect(requiredSizeField(PUBLIC_MOTO, 'เบนซิน')).toBe('cc');
   });
 
+  it('มอเตอร์ไซค์ไฟฟ้า (BEV) ไม่บังคับ CC ทั้ง รย.12 และ รย.17 (2026-12-09)', () => {
+    expect(requiredSizeField(PUBLIC_MOTO, 'ไฟฟ้า (BEV)')).toBeNull();
+    expect(requiredSizeField('รย.12-น้อยกว่า 300cc', 'ไฟฟ้า (BEV)')).toBeNull();
+    expect(requiredSizeField('รย.12-น้อยกว่า 300cc', 'เบนซิน')).toBe('cc');
+    expect(requiredSizeField('รย.1-เก๋ง 2 ตอน', 'ไฟฟ้า (BEV)')).toBe('weight');
+  });
+
   it('รถยนต์ยังเป็นรถยนต์ (รย.1 ไม่ถูกนับเป็น รย.12 / รย.17)', () => {
     for (const body of ['รย.1-เก๋ง 2 ตอน', 'รย.2-นั่ง 2 แถว', 'รย.3-ตู้บรรทุก', null, '']) {
       expect(isMotorcycleType(body)).toBe(false);

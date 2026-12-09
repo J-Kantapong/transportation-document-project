@@ -603,7 +603,7 @@ model GovernmentTaxEvIncentive {
 
 model GovernmentTaxMotorcycleFlat {
   id             String           @id @default(cuid())
-  fuelGroup      GovTaxFuelGroup  @unique // ICE = 100 บาท/ปีทุก cc (ตามกฎ); BEV = กฎรถจักรยานยนต์ไฟฟ้าแยกต่างหาก ยังไม่มีข้อมูล
+  fuelGroup      GovTaxFuelGroup  @unique // ICE = 100 บาท/ปีทุก cc (ตามกฎ); BEV = 50 บาท/ปี (ผู้ใช้ยืนยัน 2026-12-09)
   amount         Decimal?         @db.Decimal(10, 2)
   note           String?
   status         GovTaxRuleStatus @default(DRAFT)

@@ -7,7 +7,7 @@ import { answerTax, isTaxQuestion, nextAnniversary, parseTaxKind, startTax, type
 
 const today = '2026-10-09';
 
-// อัตราตามกฎหมายชุดย่อ พอสำหรับทดสอบ (ของจริงอ่านจากตาราง GovernmentTax*) - ไม่มีอัตรามอเตอร์ไซค์ไฟฟ้า เหมือนฐานข้อมูลตอนนี้
+// อัตราตามกฎหมายชุดย่อ พอสำหรับทดสอบ (ของจริงอ่านจากตาราง GovernmentTax*) - ชุดนี้ไม่ใส่อัตรามอเตอร์ไซค์ไฟฟ้าไว้ (ฐานข้อมูลจริงมี 50 บาท/ปี ตั้งแต่ 2026-12-09) เพื่อทดสอบทางที่ยังไม่มีอัตรา
 const rules: VehicleTaxRuleSet = {
   ccBrackets: [
     { fuelGroup: GovTaxFuelGroup.ICE, ccFrom: 0, ccTo: 600, ratePerCc: 0.5 },

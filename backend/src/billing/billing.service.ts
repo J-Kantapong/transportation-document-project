@@ -624,7 +624,7 @@ export class BillingService {
             const isMoto = isMotorcycle(v.body);
             const cc = num(v.cc);
             const receiptCc = receiptCcOf(sub?.receipts ?? []);
-            const rate = suggestRate(rates, { isMoto, cc, chassis: v.chassis, registrationProvince: v.registrationProvince, body: v.body });
+            const rate = suggestRate(rates, { isMoto, cc, fuel: v.fuel, chassis: v.chassis, registrationProvince: v.registrationProvince, body: v.body });
             // ยอดบนใบเสร็จจริงมาก่อน ถ้าพนักงานไม่ได้กรอกไว้ใช้ยอด Bill ที่ระบบคำนวณ (ค่าธรรมเนียม + ภาษี) แทนและบอกให้บัญชีตรวจ
             const receiptAmount = num(sub?.receiptAmount);
             const estimate = sub && sub.taxAmount !== null ? round2(Number(sub.billFeeTotal) + Number(sub.taxAmount)) : null;

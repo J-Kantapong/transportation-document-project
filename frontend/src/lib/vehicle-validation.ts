@@ -37,10 +37,11 @@ function isValidNumeric(value: string): boolean {
 
 // ขนาด CC / น้ำหนักรถ บังคับกรอกตามที่ใช้คำนวณภาษีประจำปี (backend/src/tax/government-tax-calculator.ts):
 // รย.1 เชื้อเพลิงที่ไม่ใช่ไฟฟ้า (BEV) คิดตาม CC, รย.1 ไฟฟ้า (BEV) / รย.2 / รย.3 คิดตามน้ำหนัก
-// รย.12 (มอเตอร์ไซค์) ภาษีเป็นอัตราคงที่ แต่ผู้ใช้กำหนดให้บังคับกรอก CC เสมอ - ยังไม่เลือกประเภทรถ/เชื้อเพลิง = ยังบอกไม่ได้
+// รย.12 (มอเตอร์ไซค์) ภาษีเป็นอัตราคงที่ แต่ผู้ใช้กำหนดให้บังคับกรอก CC เสมอ ยกเว้นมอเตอร์ไซค์ไฟฟ้า (BEV) ที่ไม่มี CC
+// (ผู้ใช้ 2026-12-09: ใช้ประเภท รย.12-น้อยกว่า 300cc / รย.17 + เชื้อเพลิงไฟฟ้า) - ยังไม่เลือกประเภทรถ/เชื้อเพลิง = ยังบอกไม่ได้
 export function requiredSizeField(body: string, fuel: string): 'cc' | 'weight' | null {
   if (!body || !fuel) return null;
-  if (isMotorcycleBody(body)) return 'cc';
+  if (isMotorcycleBody(body)) return fuel === 'ไฟฟ้า (BEV)' ? null : 'cc';
   if (body.startsWith('รย.1-')) return fuel === 'ไฟฟ้า (BEV)' ? 'weight' : 'cc';
   if (body.startsWith('รย.2-') || body.startsWith('รย.3-')) return 'weight';
   return null;
