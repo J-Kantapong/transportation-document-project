@@ -2255,3 +2255,79 @@ model LoginQrRequest {
 
   @@index([expiresAt])
 }
+
+// ---------------------------------------------------------------------------------------------
+// ชุดส่งบัญชีประจำเดือน (ผู้ใช้ 2026-12-09): บิลซื้อ + เอกสารอื่นๆ ของเดือน รวมกับฝั่งขาย / เงินเดือน / 50 ทวิ ที่มีในระบบอยู่แล้ว
+// เดือน = 'YYYY-MM' (ค.ศ.) ที่จะส่งบิลนั้นให้บัญชี ไม่จำเป็นต้องตรงกับเดือนในบิล (ภาษีซื้อใช้ได้ภายใน 6 เดือนนับจากเดือนในบิล)
+// AccountingMonth.sentAt = กด "ส่งแล้ว" = ล็อกเดือนนั้น เพิ่ม/แก้/ยกเลิกรายการไม่ได้จนกว่า ADMIN ปลดล็อก (มีเหตุผล)
+model AccountingMonth {
+  month     String    @id
+  sentAt    DateTime?
+  sentById  String?
+  sentNote  String?
+  updatedAt DateTime  @updatedAt
+}
+
+// บิลซื้อ / ใบกำกับภาษีซื้อ: source UPLOAD (หน้าเว็บ) | MANUAL (กรอกเอง) - LINE / EMAIL มาในรอบถัดไป
+// ช่องข้อมูลเป็น null ได้ระหว่างรอ AI อ่าน · manualFields = ช่องที่คนแก้แล้ว (AI อ่านซ้ำไม่ทับ)
+// readStatus NONE (ไม่ได้ให้ AI อ่าน) | PENDING | DONE | FAILED (readError) · extraction = ผลดิบจาก AI ไว้ย้อนดู
+// ยกเลิก = soft cancel พร้อมเหตุผล และล้าง contentHash ให้อัพไฟล์เดิมใหม่ได้
+model PurchaseBill {
+  id               String    @id @default(cuid())
+  month            String
+  source           String    @default("UPLOAD")
+  sellerName       String?
+  sellerTaxId      String?
+  sellerBranch     String?
+  billNo           String?
+  billDate         DateTime?
+  baseAmount       Decimal?  @db.Decimal(12, 2)
+  vatAmount        Decimal?  @db.Decimal(12, 2)
+  totalAmount      Decimal?  @db.Decimal(12, 2)
+  buyerName        String?
+  buyerTaxId       String?
+  note             String?
+  manualFields     String[]  @default([])
+  storageKey       String?   @unique
+  mimeType         String?
+  sizeBytes        Int?
+  originalName     String?
+  contentHash      String?   @unique
+  readStatus       String    @default("NONE")
+  readError        String?
+  extraction       Json?
+  extractionSource String?
+  createdById      String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  cancelledAt      DateTime?
+  cancelReason     String?
+  cancelledById    String?
+
+  @@index([month])
+  @@index([sellerTaxId, billNo])
+  @@index([readStatus])
+}
+
+// เอกสารอื่นๆ ของเดือน (statement ธนาคาร ค่าน้ำไฟ สัญญา ...) - หมวดพิมพ์เอง ไฟล์ไม่บังคับ (จดว่าส่งต้นฉบับทางไปรษณีย์ก็ได้)
+model AccountingDocument {
+  id            String    @id @default(cuid())
+  month         String
+  category      String
+  title         String
+  note          String?
+  source        String    @default("UPLOAD")
+  storageKey    String?   @unique
+  mimeType      String?
+  sizeBytes     Int?
+  originalName  String?
+  contentHash   String?   @unique
+  createdById   String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  cancelledAt   DateTime?
+  cancelReason  String?
+  cancelledById String?
+
+  @@index([month])
+}

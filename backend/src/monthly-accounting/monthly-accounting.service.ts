@@ -1,0 +1,515 @@
+import { randomUUID } from 'node:crypto';
+import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException, type OnApplicationBootstrap } from '@nestjs/common';
+import { requireRemark, writeAudit } from '../audit/audit-log.js';
+import { currentUser } from '../auth/request-context.js';
+import type { Prisma } from '../generated/prisma/client.js';
+import { PrismaService } from '../prisma/prisma.service.js';
+import { BackgroundReads } from '../receipts/background-reads.js';
+import { RECEIPT_STORAGE, type ReceiptStorage } from '../receipts/receipt-storage.js';
+import type { UploadedReceiptFile } from '../receipts/receipts.service.js';
+import { contentHashOf, isContentHashConflict } from '../receipts/upload-hash.js';
+import { detectAttachmentType } from '../yamaha-relocation/yamaha-relocation.service.js';
+import {
+  checkPurchaseBill,
+  cleanText,
+  digitsOnly,
+  normalizePurchaseUncertain,
+  PURCHASE_BILL_FIELDS,
+  readingToFields,
+  type PurchaseBillField,
+} from './purchase-bill-extraction.js';
+import { PURCHASE_BILL_EXTRACTOR, type PurchaseBillExtraction, type PurchaseBillExtractor } from './purchase-bill-extractor.js';
+
+// ชุดส่งบัญชีประจำเดือน (ผู้ใช้ 2026-12-09) - บิลซื้อ + เอกสารอื่นๆ + ล็อกเดือนที่ส่งแล้ว
+// ฝั่งขาย / เงินเดือน / 50 ทวิ ดึงจาก API เดิมบนหน้าเว็บ (ไม่ซ้ำที่นี่)
+
+const bad = (error: string) => new BadRequestException({ error });
+const conflict = (error: string) => new ConflictException({ error });
+
+export const MAX_ACCOUNTING_FILE_BYTES = 15 * 1024 * 1024;
+export const MAX_FILES_PER_UPLOAD = 20;
+
+const isMonth = (m: unknown): m is string => typeof m === 'string' && /^\d{4}-(0[1-9]|1[0-2])$/.test(m);
+export function parseMonth(m: unknown): string {
+  if (!isMonth(m)) throw bad('เดือนต้องเป็น YYYY-MM');
+  return m;
+}
+
+const num = (d: Prisma.Decimal | null): number | null => (d === null ? null : Number(d));
+const iso = (d: Date | null): string | null => (d ? d.toISOString().slice(0, 10) : null);
+
+type BillRow = Prisma.PurchaseBillGetPayload<object>;
+
+function storedExtractionUncertain(row: BillRow): PurchaseBillField[] {
+  const ex = row.extraction as { reading?: { uncertainFields?: string[] } } | null;
+  const list = normalizePurchaseUncertain(ex?.reading?.uncertainFields ?? []);
+  return list.filter((f) => !row.manualFields.includes(f));
+}
+
+function money(raw: unknown, label: string): number | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  const n = typeof raw === 'string' ? Number(raw.replace(/,/g, '')) : raw;
+  if (typeof n !== 'number' || !Number.isFinite(n) || Math.abs(n) > 99_999_999) throw bad(`${label}ต้องเป็นตัวเลข`);
+  return Math.round(n * 100) / 100;
+}
+
+function dateField(raw: unknown, label: string): Date | null {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) throw bad(`${label}ต้องเป็น ค.ศ. YYYY-MM-DD`);
+  const d = new Date(`${raw}T00:00:00.000Z`);
+  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== raw) throw bad(`${label}ไม่ถูกต้อง`);
+  return d;
+}
+
+function text(raw: unknown, label: string, max = 300): string | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw !== 'string') throw bad(`${label}ต้องเป็นข้อความ`);
+  const t = cleanText(raw);
+  if (t && t.length > max) throw bad(`${label}ยาวเกิน ${max} ตัวอักษร`);
+  return t;
+}
+
+// ค่าของแต่ละช่องจาก body (เฉพาะช่องที่ส่งมา)
+function parseBillFields(body: Record<string, unknown>): Partial<Record<PurchaseBillField, unknown>> {
+  const out: Partial<Record<PurchaseBillField, unknown>> = {};
+  for (const f of PURCHASE_BILL_FIELDS) {
+    if (!(f in body)) continue;
+    const v = body[f];
+    switch (f) {
+      case 'sellerTaxId':
+      case 'buyerTaxId': {
+        const t = text(v, f === 'sellerTaxId' ? 'เลขผู้เสียภาษีผู้ขาย' : 'เลขผู้เสียภาษีผู้ซื้อ', 40);
+        out[f] = t ? digitsOnly(t) : null;
+        break;
+      }
+      case 'billDate':
+        out[f] = dateField(v, 'วันที่บิล');
+        break;
+      case 'baseAmount':
+        out[f] = money(v, 'ยอดก่อน VAT');
+        break;
+      case 'vatAmount':
+        out[f] = money(v, 'VAT');
+        break;
+      case 'totalAmount':
+        out[f] = money(v, 'ยอดรวม');
+        break;
+      default:
+        out[f] = text(v, 'ข้อความ');
+    }
+  }
+  return out;
+}
+
+// ค่าที่เปรียบเทียบได้ (Decimal/Date -> number/string) สำหรับหาช่องที่เปลี่ยนจริง + เขียนประวัติ
+function comparable(v: unknown): unknown {
+  if (v instanceof Date) return v.toISOString().slice(0, 10);
+  if (v !== null && typeof v === 'object' && 'toNumber' in v) return Number(v as Prisma.Decimal);
+  return v ?? null;
+}
+
+@Injectable()
+export class MonthlyAccountingService implements OnApplicationBootstrap {
+  private readonly reads = new BackgroundReads(MonthlyAccountingService.name, (id) => this.readOne(id));
+
+  constructor(
+    private readonly prisma: PrismaService,
+    @Inject(RECEIPT_STORAGE) private readonly storage: ReceiptStorage,
+    @Inject(PURCHASE_BILL_EXTRACTOR) private readonly extractor: PurchaseBillExtractor,
+  ) {}
+
+  get aiEnabled() {
+    return this.extractor.source !== 'NONE';
+  }
+
+  // รีสตาร์ทระหว่างอ่าน -> อ่านต่อ · ปิด AI แล้ว -> เลิกรอ ให้กรอกเอง
+  async onApplicationBootstrap() {
+    if (!this.aiEnabled) {
+      await this.prisma.purchaseBill.updateMany({ where: { readStatus: 'PENDING' }, data: { readStatus: 'NONE' } });
+      return;
+    }
+    const pending = await this.prisma.purchaseBill.findMany({ where: { readStatus: 'PENDING', cancelledAt: null }, orderBy: { createdAt: 'asc' }, select: { id: true } });
+    for (const { id } of pending) this.reads.enqueue(id, null);
+  }
+
+  // ---------- เดือน ----------
+
+  async getMonth(monthRaw: unknown) {
+    const month = parseMonth(monthRaw);
+    const [lock, bills, documents] = await Promise.all([
+      this.prisma.accountingMonth.findUnique({ where: { month } }),
+      this.prisma.purchaseBill.findMany({ where: { month, cancelledAt: null }, orderBy: [{ billDate: 'asc' }, { createdAt: 'asc' }] }),
+      this.prisma.accountingDocument.findMany({ where: { month, cancelledAt: null }, orderBy: [{ category: 'asc' }, { createdAt: 'asc' }] }),
+    ]);
+
+    // บิลซ้ำ: ผู้ขาย (เลขผู้เสียภาษี หรือชื่อ) + เลขที่เดียวกัน ในบิลอื่นที่ยังไม่ยกเลิก (ทุกเดือน)
+    const billNos = [...new Set(bills.map((b) => b.billNo).filter((x): x is string => !!x))];
+    const sameNo = billNos.length
+      ? await this.prisma.purchaseBill.findMany({ where: { billNo: { in: billNos }, cancelledAt: null }, select: { id: true, month: true, billNo: true, sellerTaxId: true, sellerName: true } })
+      : [];
+    const sellerKey = (b: { sellerTaxId: string | null; sellerName: string | null }) => b.sellerTaxId ?? (b.sellerName ?? '').replace(/\s+/g, '').toLowerCase();
+
+    const sentBy = lock?.sentById ? await this.prisma.user.findUnique({ where: { id: lock.sentById }, select: { name: true, displayName: true } }) : null;
+
+    return {
+      month,
+      aiEnabled: this.aiEnabled,
+      lock: lock?.sentAt ? { sentAt: lock.sentAt.toISOString(), sentBy: sentBy ? (sentBy.displayName ?? sentBy.name) : null, note: lock.sentNote } : null,
+      bills: bills.map((b) => {
+        const dups = b.billNo ? sameNo.filter((o) => o.id !== b.id && o.billNo === b.billNo && sellerKey(o) && sellerKey(o) === sellerKey(b)) : [];
+        return this.toBillDto(b, dups);
+      }),
+      documents: documents.map((d) => this.toDocDto(d)),
+    };
+  }
+
+  async send(monthRaw: unknown, body: { note?: unknown }) {
+    const month = parseMonth(monthRaw);
+    const note = text(body?.note, 'หมายเหตุ', 500);
+    await this.prisma.$transaction(async (tx) => {
+      const cur = await tx.accountingMonth.findUnique({ where: { month } });
+      if (cur?.sentAt) throw conflict('เดือนนี้กดส่งแล้ว');
+      const pending = await tx.purchaseBill.count({ where: { month, cancelledAt: null, readStatus: 'PENDING' } });
+      if (pending) throw conflict(`ยังมีบิลที่ AI กำลังอ่าน ${pending} ใบ - รอสักครู่แล้วลองใหม่`);
+      const row = { sentAt: new Date(), sentById: currentUser()?.id ?? null, sentNote: note };
+      await tx.accountingMonth.upsert({ where: { month }, create: { month, ...row }, update: row });
+      await writeAudit(tx, { entity: 'AccountingMonth', entityId: month, action: 'send', remark: note ?? 'ส่งบัญชีแล้ว', changes: { sentAt: { from: null, to: row.sentAt } } });
+    });
+    return this.getMonth(month);
+  }
+
+  async unsend(monthRaw: unknown, body: { remark?: unknown }) {
+    const month = parseMonth(monthRaw);
+    const remark = requireRemark(body?.remark, 'กรุณาระบุเหตุผลที่ปลดล็อก');
+    await this.prisma.$transaction(async (tx) => {
+      const cur = await tx.accountingMonth.findUnique({ where: { month } });
+      if (!cur?.sentAt) throw conflict('เดือนนี้ยังไม่ได้กดส่ง');
+      await tx.accountingMonth.update({ where: { month }, data: { sentAt: null, sentById: null, sentNote: null } });
+      await writeAudit(tx, { entity: 'AccountingMonth', entityId: month, action: 'unsend', remark, changes: { sentAt: { from: cur.sentAt, to: null } } });
+    });
+    return this.getMonth(month);
+  }
+
+  private async assertOpen(db: Pick<Prisma.TransactionClient, 'accountingMonth'>, month: string) {
+    const lock = await db.accountingMonth.findUnique({ where: { month }, select: { sentAt: true } });
+    if (lock?.sentAt) throw conflict(`เดือน ${month} ส่งบัญชีแล้ว (ล็อกอยู่) - ปลดล็อกก่อนถ้าต้องแก้`);
+  }
+
+  // ---------- บิลซื้อ ----------
+
+  // อัพหลายไฟล์ทีเดียว: ไฟล์ที่ใช้ไม่ได้/ซ้ำ ข้ามไปพร้อมเหตุผล ไฟล์อื่นยังเข้า
+  async uploadBills(monthRaw: unknown, files: UploadedReceiptFile[] | undefined) {
+    const month = parseMonth(monthRaw);
+    if (!files?.length) throw bad('ยังไม่ได้เลือกไฟล์');
+    await this.assertOpen(this.prisma, month);
+    const created: string[] = [];
+    const skipped: Array<{ name: string; reason: string }> = [];
+    for (const file of files) {
+      const name = file.originalname || 'ไฟล์';
+      const stored = await this.storeFile('purchase-bills', file, async (contentHash) => {
+        const dup = await this.prisma.purchaseBill.findUnique({ where: { contentHash }, select: { month: true } });
+        return dup ? `ไฟล์นี้อัพไปแล้ว (เดือน ${dup.month})` : null;
+      });
+      if ('reason' in stored) {
+        skipped.push({ name, reason: stored.reason });
+        continue;
+      }
+      try {
+        const row = await this.prisma.$transaction(async (tx) => {
+          const bill = await tx.purchaseBill.create({
+            data: { month, source: 'UPLOAD', ...stored.meta, readStatus: this.aiEnabled ? 'PENDING' : 'NONE', createdById: currentUser()?.id ?? null },
+          });
+          return bill;
+        });
+        created.push(row.id);
+        if (this.aiEnabled) this.reads.enqueue(row.id);
+      } catch (err) {
+        await this.storage.delete(stored.meta.storageKey).catch(() => undefined);
+        if (isContentHashConflict(err)) skipped.push({ name, reason: 'ไฟล์นี้อัพไปแล้ว' });
+        else throw err;
+      }
+    }
+    return { created: created.length, skipped, aiEnabled: this.aiEnabled };
+  }
+
+  // กรอกเอง (ไม่มีไฟล์ หรือแนบไฟล์แต่ไม่ให้ AI อ่าน)
+  async createManualBill(monthRaw: unknown, body: Record<string, unknown>, file: UploadedReceiptFile | undefined) {
+    const month = parseMonth(monthRaw);
+    const fields = parseBillFields(body ?? {});
+    const note = text(body?.note, 'หมายเหตุ', 500);
+    await this.assertOpen(this.prisma, month);
+    let meta: Awaited<ReturnType<MonthlyAccountingService['storeFile']>> | null = null;
+    if (file) {
+      meta = await this.storeFile('purchase-bills', file, async (h) => ((await this.prisma.purchaseBill.findUnique({ where: { contentHash: h }, select: { id: true } })) ? 'ไฟล์นี้อัพไปแล้ว' : null));
+      if ('reason' in meta) throw conflict(meta.reason);
+    }
+    const fileMeta = meta && 'meta' in meta ? meta.meta : null;
+    try {
+      const bill = await this.prisma.purchaseBill.create({
+        data: {
+          ...(fields as Partial<Prisma.PurchaseBillCreateInput>),
+          month,
+          source: 'MANUAL',
+          note,
+          manualFields: Object.keys(fields),
+          ...(fileMeta ?? {}),
+          readStatus: 'NONE',
+          createdById: currentUser()?.id ?? null,
+        },
+      });
+      return { id: bill.id };
+    } catch (err) {
+      if (fileMeta) await this.storage.delete(fileMeta.storageKey).catch(() => undefined);
+      if (isContentHashConflict(err)) throw conflict('ไฟล์นี้อัพไปแล้ว');
+      throw err;
+    }
+  }
+
+  // แก้ช่องข้อมูล / หมายเหตุ / ย้ายเดือน - ส่ง expectedUpdatedAt ที่เห็นบนหน้าจอ (เปลี่ยนไปแล้ว = 409)
+  // ช่องที่คนแก้จดใน manualFields - AI อ่านซ้ำไม่ทับ · ไม่บังคับเหตุผล (ยังเป็นข้อมูลร่างจนกว่าจะกดส่งเดือน) แต่เขียนประวัติทุกครั้ง
+  async updateBill(id: string, body: Record<string, unknown>) {
+    const fields = parseBillFields(body ?? {});
+    const note = 'note' in (body ?? {}) ? text(body.note, 'หมายเหตุ', 500) : undefined;
+    const month = 'month' in (body ?? {}) ? parseMonth(body.month) : undefined;
+    const expected = body?.expectedUpdatedAt;
+    await this.prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT "id" FROM "PurchaseBill" WHERE "id" = ${id} FOR UPDATE`;
+      const cur = await tx.purchaseBill.findUnique({ where: { id } });
+      if (!cur || cur.cancelledAt) throw new NotFoundException({ error: 'ไม่พบบิลนี้ หรือถูกยกเลิกแล้ว' });
+      if (typeof expected === 'string' && cur.updatedAt.toISOString() !== expected) throw conflict('บิลนี้ถูกแก้จากที่อื่นไปแล้ว - โหลดใหม่แล้วลองอีกครั้ง');
+      await this.assertOpen(tx, cur.month);
+      if (month && month !== cur.month) await this.assertOpen(tx, month);
+
+      const changes: Record<string, { from: unknown; to: unknown }> = {};
+      const changedFields: PurchaseBillField[] = [];
+      for (const [k, v] of Object.entries(fields) as Array<[PurchaseBillField, unknown]>) {
+        const from = comparable(cur[k]);
+        const to = comparable(v);
+        if (from !== to) {
+          changes[k] = { from, to };
+          changedFields.push(k);
+        }
+      }
+      if (note !== undefined && note !== cur.note) changes.note = { from: cur.note, to: note };
+      if (month && month !== cur.month) changes.month = { from: cur.month, to: month };
+      if (!Object.keys(changes).length) return;
+      const data: Prisma.PurchaseBillUpdateInput = {};
+      for (const k of changedFields) (data as Record<string, unknown>)[k] = fields[k];
+      if ('note' in changes) data.note = note;
+      if ('month' in changes) data.month = month;
+      data.manualFields = [...new Set([...cur.manualFields, ...changedFields])];
+      await tx.purchaseBill.update({ where: { id }, data });
+      await writeAudit(tx, { entity: 'PurchaseBill', entityId: id, action: 'update', remark: 'month' in changes ? `ย้ายไปเดือน ${month}` : 'แก้ข้อมูลบิลซื้อ', changes });
+    });
+    return { ok: true };
+  }
+
+  async cancelBill(id: string, body: { remark?: unknown }) {
+    const remark = requireRemark(body?.remark, 'กรุณาระบุเหตุผลที่ยกเลิก');
+    await this.prisma.$transaction(async (tx) => {
+      const cur = await tx.purchaseBill.findUnique({ where: { id } });
+      if (!cur || cur.cancelledAt) throw new NotFoundException({ error: 'ไม่พบบิลนี้ หรือถูกยกเลิกแล้ว' });
+      await this.assertOpen(tx, cur.month);
+      await tx.purchaseBill.update({ where: { id }, data: { cancelledAt: new Date(), cancelReason: remark, cancelledById: currentUser()?.id ?? null, contentHash: null } });
+      await writeAudit(tx, {
+        entity: 'PurchaseBill',
+        entityId: id,
+        action: 'cancel',
+        remark,
+        changes: { month: { from: cur.month, to: null }, billNo: { from: cur.billNo, to: null }, sellerName: { from: cur.sellerName, to: null }, totalAmount: { from: num(cur.totalAmount), to: null } },
+      });
+    });
+    return { ok: true };
+  }
+
+  // ให้ AI อ่านใหม่ (ช่องที่คนแก้แล้วคงไว้)
+  async rereadBill(id: string) {
+    if (!this.aiEnabled) throw bad('ระบบยังไม่ได้เปิดใช้ AI (ไม่มี ANTHROPIC_API_KEY)');
+    const cur = await this.prisma.purchaseBill.findUnique({ where: { id }, select: { month: true, storageKey: true, cancelledAt: true, readStatus: true } });
+    if (!cur || cur.cancelledAt) throw new NotFoundException({ error: 'ไม่พบบิลนี้' });
+    if (!cur.storageKey) throw bad('บิลนี้ไม่มีไฟล์ให้อ่าน');
+    if (cur.readStatus === 'PENDING') return { ok: true };
+    await this.assertOpen(this.prisma, cur.month);
+    await this.prisma.purchaseBill.update({ where: { id }, data: { readStatus: 'PENDING', readError: null } });
+    this.reads.enqueue(id);
+    return { ok: true };
+  }
+
+  async billFile(id: string) {
+    const b = await this.prisma.purchaseBill.findUnique({ where: { id }, select: { storageKey: true, mimeType: true, billNo: true } });
+    if (!b?.storageKey) throw new NotFoundException({ error: 'ไม่มีไฟล์' });
+    const ext = b.storageKey.slice(b.storageKey.lastIndexOf('.') + 1);
+    return { data: await this.storage.get(b.storageKey), mimeType: b.mimeType ?? 'application/octet-stream', fileName: `บิลซื้อ-${b.billNo ?? id}.${ext}` };
+  }
+
+  private async readOne(id: string) {
+    const row = await this.prisma.purchaseBill.findUnique({ where: { id } });
+    if (!row || row.readStatus !== 'PENDING' || !row.storageKey || row.cancelledAt) return;
+    let ex: PurchaseBillExtraction | null;
+    try {
+      ex = await this.extractor.extract(await this.storage.get(row.storageKey), row.mimeType ?? 'image/jpeg');
+    } catch {
+      ex = { error: 'อ่านไฟล์ไม่สำเร็จ' };
+    }
+    await this.prisma.$transaction(async (tx) => {
+      const cur = await tx.purchaseBill.findUnique({ where: { id } });
+      if (!cur || cur.readStatus !== 'PENDING') return;
+      if (!ex || 'error' in ex) {
+        await tx.purchaseBill.update({ where: { id }, data: { readStatus: ex ? 'FAILED' : 'NONE', readError: ex && 'error' in ex ? ex.error : null } });
+        return;
+      }
+      const fields = readingToFields(ex.reading);
+      const data: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(fields)) if (!cur.manualFields.includes(k)) data[k] = v;
+      await tx.purchaseBill.update({
+        where: { id },
+        data: { ...data, readStatus: 'DONE', readError: null, extraction: ex as object, extractionSource: this.extractor.source },
+      });
+    });
+  }
+
+  // ---------- เอกสารอื่นๆ ----------
+
+  async createDocument(monthRaw: unknown, body: Record<string, unknown>, file: UploadedReceiptFile | undefined) {
+    const month = parseMonth(monthRaw);
+    const category = text(body?.category, 'หมวด', 80);
+    if (!category) throw bad('กรุณาใส่หมวด');
+    const title = text(body?.title, 'ชื่อเอกสาร', 200) ?? cleanText(file?.originalname) ?? category;
+    const note = text(body?.note, 'หมายเหตุ', 500);
+    if (!file && !note) throw bad('ต้องแนบไฟล์ หรือเขียนหมายเหตุ (เช่น ส่งต้นฉบับทางไปรษณีย์)');
+    await this.assertOpen(this.prisma, month);
+    let fileMeta: StoredMeta | null = null;
+    if (file) {
+      const stored = await this.storeFile('accounting-docs', file, async (h) => {
+        const dup = await this.prisma.accountingDocument.findUnique({ where: { contentHash: h }, select: { month: true } });
+        return dup ? `ไฟล์นี้อัพไปแล้ว (เดือน ${dup.month})` : null;
+      });
+      if ('reason' in stored) throw conflict(stored.reason);
+      fileMeta = stored.meta;
+    }
+    try {
+      const doc = await this.prisma.accountingDocument.create({
+        data: { month, category, title, note, source: 'UPLOAD', ...(fileMeta ?? {}), createdById: currentUser()?.id ?? null },
+      });
+      return { id: doc.id };
+    } catch (err) {
+      if (fileMeta) await this.storage.delete(fileMeta.storageKey).catch(() => undefined);
+      if (isContentHashConflict(err)) throw conflict('ไฟล์นี้อัพไปแล้ว');
+      throw err;
+    }
+  }
+
+  async updateDocument(id: string, body: Record<string, unknown>) {
+    await this.prisma.$transaction(async (tx) => {
+      const cur = await tx.accountingDocument.findUnique({ where: { id } });
+      if (!cur || cur.cancelledAt) throw new NotFoundException({ error: 'ไม่พบเอกสารนี้' });
+      if (typeof body?.expectedUpdatedAt === 'string' && cur.updatedAt.toISOString() !== body.expectedUpdatedAt) throw conflict('เอกสารนี้ถูกแก้จากที่อื่นไปแล้ว - โหลดใหม่');
+      await this.assertOpen(tx, cur.month);
+      const next = {
+        category: 'category' in body ? text(body.category, 'หมวด', 80) : cur.category,
+        title: 'title' in body ? text(body.title, 'ชื่อเอกสาร', 200) : cur.title,
+        note: 'note' in body ? text(body.note, 'หมายเหตุ', 500) : cur.note,
+        month: 'month' in body ? parseMonth(body.month) : cur.month,
+      };
+      if (!next.category || !next.title) throw bad('หมวดและชื่อเอกสารต้องไม่ว่าง');
+      if (next.month !== cur.month) await this.assertOpen(tx, next.month);
+      const changes: Record<string, { from: unknown; to: unknown }> = {};
+      for (const k of ['category', 'title', 'note', 'month'] as const) if (next[k] !== cur[k]) changes[k] = { from: cur[k], to: next[k] };
+      if (!Object.keys(changes).length) return;
+      await tx.accountingDocument.update({ where: { id }, data: { category: next.category, title: next.title, note: next.note, month: next.month } });
+      await writeAudit(tx, { entity: 'AccountingDocument', entityId: id, action: 'update', remark: 'แก้ข้อมูลเอกสาร', changes });
+    });
+    return { ok: true };
+  }
+
+  async cancelDocument(id: string, body: { remark?: unknown }) {
+    const remark = requireRemark(body?.remark, 'กรุณาระบุเหตุผลที่ยกเลิก');
+    await this.prisma.$transaction(async (tx) => {
+      const cur = await tx.accountingDocument.findUnique({ where: { id } });
+      if (!cur || cur.cancelledAt) throw new NotFoundException({ error: 'ไม่พบเอกสารนี้' });
+      await this.assertOpen(tx, cur.month);
+      await tx.accountingDocument.update({ where: { id }, data: { cancelledAt: new Date(), cancelReason: remark, cancelledById: currentUser()?.id ?? null, contentHash: null } });
+      await writeAudit(tx, { entity: 'AccountingDocument', entityId: id, action: 'cancel', remark, changes: { title: { from: cur.title, to: null }, month: { from: cur.month, to: null } } });
+    });
+    return { ok: true };
+  }
+
+  async documentFile(id: string) {
+    const d = await this.prisma.accountingDocument.findUnique({ where: { id }, select: { storageKey: true, mimeType: true, title: true } });
+    if (!d?.storageKey) throw new NotFoundException({ error: 'ไม่มีไฟล์' });
+    const ext = d.storageKey.slice(d.storageKey.lastIndexOf('.') + 1);
+    return { data: await this.storage.get(d.storageKey), mimeType: d.mimeType ?? 'application/octet-stream', fileName: `${d.title}.${ext}` };
+  }
+
+  // ---------- ภายใน ----------
+
+  // ตรวจชนิดไฟล์จาก byte แรก + กันไฟล์ซ้ำ แล้วเก็บลง storage (ยังไม่สร้างแถว - ผู้เรียกลบไฟล์เองถ้าสร้างแถวไม่สำเร็จ)
+  private async storeFile(folder: string, file: UploadedReceiptFile, duplicateOf: (hash: string) => Promise<string | null>): Promise<{ meta: StoredMeta } | { reason: string }> {
+    const type = detectAttachmentType(file.buffer);
+    if (!type) return { reason: 'ต้องเป็นรูป JPEG/PNG/WebP หรือ PDF' };
+    if (file.size > MAX_ACCOUNTING_FILE_BYTES) return { reason: 'ไฟล์ใหญ่เกิน 15 MB' };
+    const contentHash = contentHashOf(file.buffer);
+    const dup = await duplicateOf(contentHash);
+    if (dup) return { reason: dup };
+    const now = new Date();
+    const ym = `${now.getUTCFullYear()}/${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+    const meta: StoredMeta = {
+      storageKey: `${folder}/${ym}/${randomUUID()}.${type.ext}`,
+      mimeType: type.mimeType,
+      sizeBytes: file.size,
+      originalName: file.originalname || null,
+      contentHash,
+    };
+    await this.storage.put(meta.storageKey, file.buffer, meta.mimeType);
+    return { meta };
+  }
+
+  private toBillDto(b: BillRow, duplicates: Array<{ id: string; month: string }>) {
+    const dto = {
+      id: b.id,
+      month: b.month,
+      source: b.source,
+      sellerName: b.sellerName,
+      sellerTaxId: b.sellerTaxId,
+      sellerBranch: b.sellerBranch,
+      billNo: b.billNo,
+      billDate: iso(b.billDate),
+      baseAmount: num(b.baseAmount),
+      vatAmount: num(b.vatAmount),
+      totalAmount: num(b.totalAmount),
+      buyerName: b.buyerName,
+      buyerTaxId: b.buyerTaxId,
+      note: b.note,
+      manualFields: b.manualFields,
+      hasFile: !!b.storageKey,
+      mimeType: b.mimeType,
+      originalName: b.originalName,
+      readStatus: b.readStatus,
+      readError: b.readError,
+      documentType: (b.extraction as { reading?: { documentType?: string } } | null)?.reading?.documentType ?? null,
+      createdAt: b.createdAt.toISOString(),
+      updatedAt: b.updatedAt.toISOString(),
+    };
+    const checks = checkPurchaseBill({ ...dto, uncertainFields: storedExtractionUncertain(b) }, duplicates);
+    return { ...dto, checks };
+  }
+
+  private toDocDto(d: Prisma.AccountingDocumentGetPayload<object>) {
+    return {
+      id: d.id,
+      month: d.month,
+      category: d.category,
+      title: d.title,
+      note: d.note,
+      source: d.source,
+      hasFile: !!d.storageKey,
+      mimeType: d.mimeType,
+      originalName: d.originalName,
+      sizeBytes: d.sizeBytes,
+      createdAt: d.createdAt.toISOString(),
+      updatedAt: d.updatedAt.toISOString(),
+    };
+  }
+}
+
+type StoredMeta = { storageKey: string; mimeType: string; sizeBytes: number; originalName: string | null; contentHash: string };

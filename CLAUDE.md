@@ -39,6 +39,7 @@ The detailed product state, API contracts and user decisions live in `docs/claud
 | `tax-renewal.md` | ต่อภาษี: job owner, receipt page, รถตาม พ.ร.บ.ขนส่ง (ขส.) |
 | `billing.md` | Collection accounts (company / personal), `ServiceFeeRate` matching and add-ons, tick-only billing, receipt checks, custom invoices, per-bill WHT, other jobs in billing, `JobFeeRate`, close-billed-outside, invoice face layout, removed customer-payments page |
 | `tax-invoices.md` | ใบกำกับภาษี (TV) series and rules, custom TV, TV before payment, customer 50 ทวิ, credit terms, pay schedule by weekday, monthly accounting ZIP |
+| `monthly-accounting.md` | ส่งบัญชีประจำเดือน: purchase bills (AI read, company-name check, purchase-tax report), other documents, month lock, hand-off sheet + ZIP; LINE / Gmail intake rounds |
 | `quotations.md` | ใบเสนอราคา: JOB / RATE, numbering, approval + PO, Yamaha monthly quotations |
 | `hr-payroll-wht.md` | Employees, payroll runs, payslips + signature, 50 ทวิ issued by the company, supplier register (ADMIN only) |
 | `auth-roles.md` | Roles, vehicle-kind scope (read vs write), register / approve flow, JWT, access policy, login hardening, customer portal |

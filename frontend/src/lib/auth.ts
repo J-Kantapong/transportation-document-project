@@ -179,6 +179,8 @@ const PAGE_RULES: PageRule[] = [
   { prefix: '/my-work', roles: MY_WORK_ROLES },
   // มือถือที่ล็อกอินอยู่สแกน QR จากหน้า login แล้วกดยืนยัน (ผู้ใช้ 2026-12-08) - ทุกบทบาท
   { prefix: '/qr-approve', roles: [...MY_WORK_ROLES, 'CUSTOMER'] },
+  // ส่งบัญชีประจำเดือน (ผู้ใช้ 2026-12-09): รวมเงินเดือนพนักงาน = ADMIN เท่านั้น - ต้องอยู่ก่อนกฎ /accounting - backend: /api/monthly-accounting
+  { prefix: '/accounting/monthly', roles: ['ADMIN'] },
   { prefix: '/accounting', roles: ['ADMIN', 'ACCOUNTANT'] },
   // รายงานส่งงาน / ใบส่งงาน: ACCOUNTANT อ่านได้ไว้ตรวจก่อนวางบิล แต่หน้า Delivery (คิวบันทึกส่ง) ไม่ได้ (ผู้ใช้ 2026-09-27)
   { prefix: '/delivery/report', roles: [...SUBMIT_STAFF, 'DELIVERY', 'ACCOUNTANT'] },
