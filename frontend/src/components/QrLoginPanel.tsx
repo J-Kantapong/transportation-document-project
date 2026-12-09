@@ -2,6 +2,7 @@
 
 import QRCode from "qrcode";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Icon } from "@/components/Icon";
 import { Notice } from "@/components/ui";
 import { ApiError } from "@/lib/api";
 import { homeFor, safeNextPath, saveSession } from "@/lib/auth";
@@ -9,7 +10,7 @@ import { authApi } from "@/lib/auth-api";
 
 // หน้า login แสดง QR (ผู้ใช้ 2026-12-08): มือถือที่ล็อกอินอยู่สแกน -> เปิด /qr-approve -> กดยืนยัน -> เครื่องนี้เข้าสู่ระบบเอง
 // secret เก็บในหน่วยความจำของแท็บนี้เท่านั้น (ไม่อยู่ใน QR) ใช้ถามผลทุก 2 วินาทีและแลก token ได้ครั้งเดียว
-export function QrLoginPanel({ next }: { next: string | null }) {
+function QrLoginPanel({ next }: { next: string | null }) {
   const [image, setImage] = useState("");
   const [error, setError] = useState("");
   const [expired, setExpired] = useState(false);
@@ -88,5 +89,25 @@ export function QrLoginPanel({ next }: { next: string | null }) {
         </button>
       )}
     </div>
+  );
+}
+
+// หน้าต่างซ้อนที่เปิดจากปุ่มเล็กในหน้า login - ปิดแล้วถอด panel ออก (หยุดถามผล/ไม่เก็บ QR ไว้)
+export function QrLoginDialog({ open, next, onClose }: { open: boolean; next: string | null; onClose: () => void }) {
+  const ref = useRef<HTMLDialogElement>(null);
+  useEffect(() => {
+    const dialog = ref.current;
+    if (!dialog) return;
+    if (open && !dialog.open) dialog.showModal();
+    else if (!open && dialog.open) dialog.close();
+  }, [open]);
+  return (
+    <dialog ref={ref} onClose={onClose}>
+      <button type="button" className="close" aria-label="ปิด" onClick={onClose}>
+        <Icon name="x" />
+      </button>
+      <h2>ล็อกอินด้วย QR</h2>
+      {open && <QrLoginPanel next={next} />}
+    </dialog>
   );
 }

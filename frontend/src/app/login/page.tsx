@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState, type FormEvent } from "react";
-import { QrLoginPanel } from "@/components/QrLoginPanel";
+import { QrLoginDialog } from "@/components/QrLoginPanel";
 import { Icon } from "@/components/Icon";
 import { Notice, Req } from "@/components/ui";
 import { ApiError } from "@/lib/api";
@@ -72,13 +72,16 @@ function LoginForm() {
       <button type="submit" className="primary auth-submit" disabled={busy}>
         {busy ? "กำลังเข้าสู่ระบบ…" : "เข้าสู่ระบบ"}
       </button>
-      <button type="button" className="secondary auth-submit" onClick={() => setQrOpen((v) => !v)} aria-expanded={qrOpen}>
-        {qrOpen ? "ปิด QR" : "ล็อกอินด้วย QR (สแกนด้วยมือถือที่ล็อกอินอยู่)"}
-      </button>
-      {qrOpen && <QrLoginPanel next={params.get("next")} />}
       <div className="auth-footer">
         ยังไม่มีบัญชี? <Link href="/register">สมัครใช้งาน</Link>
       </div>
+      {/* ปุ่มเล็กซ่อนไว้ท้ายการ์ด (ผู้ใช้ 2026-12-09): กดแล้ว QR จึงขึ้นเป็นหน้าต่างซ้อน และเริ่มขอ QR ตอนนั้น */}
+      <div className="auth-footer" style={{ marginTop: 8 }}>
+        <button type="button" className="text-button" onClick={() => setQrOpen(true)}>
+          ล็อกอินด้วย QR
+        </button>
+      </div>
+      <QrLoginDialog open={qrOpen} next={params.get("next")} onClose={() => setQrOpen(false)} />
     </form>
   );
 }
