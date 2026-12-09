@@ -773,8 +773,13 @@ export const billingApi = {
     request<{ taxInvoice: TaxInvoice }>(`/api/billing/tax-invoices/${encodeURIComponent(id)}/replacement`, json("POST", { remark })),
   whtPending: () => request<{ overdueDays: number; pending: WhtPendingRow[] }>("/api/billing/wht-pending"),
   whtRemind: (taxInvoiceIds: string[]) => request<{ updated: number }>("/api/billing/wht-pending/remind", json("POST", { taxInvoiceIds })),
-  whtCertificates: (customerId?: string) =>
-    request<{ certificates: WhtCertificate[] }>(`/api/billing/wht-certificates${customerId ? `?customerId=${encodeURIComponent(customerId)}` : ""}`),
+  whtCertificates: (customerId?: string, recordedMonth?: string) => {
+    const q = new URLSearchParams();
+    if (customerId) q.set("customerId", customerId);
+    if (recordedMonth) q.set("recordedMonth", recordedMonth);
+    const qs = q.toString();
+    return request<{ certificates: WhtCertificate[] }>(`/api/billing/wht-certificates${qs ? `?${qs}` : ""}`);
+  },
   createWhtCertificate: (data: {
     method: "PAPER" | "EWHT";
     certificateNo: string;

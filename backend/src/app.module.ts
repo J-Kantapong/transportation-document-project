@@ -4,6 +4,7 @@ import { AppService } from './app.service.js';
 import { AdminUsersModule } from './admin-users/admin-users.module.js';
 import { AuthModule } from './auth/auth.module.js';
 import { BillingModule } from './billing/billing.module.js';
+import { MonthlyAccountingModule } from './monthly-accounting/monthly-accounting.module.js';
 import { BookPhotosModule } from './book-photos/book-photos.module.js';
 import { BrandsModule } from './brands/brands.module.js';
 import { CustomersModule } from './customers/customers.module.js';
@@ -69,6 +70,7 @@ import { YamahaRelocationModule } from './yamaha-relocation/yamaha-relocation.mo
     ActivityModule,
     MyWorkModule,
     HrModule,
+    MonthlyAccountingModule,
     VehicleSearchModule,
     SecretaryModule,
     CustomerLineModule,

@@ -31,7 +31,10 @@ export type AuditEntity =
   | 'IssuedWhtSeries'
   | 'Supplier'
   | 'SupplierProvinceRate'
-  | 'TransferContributionRate';
+  | 'TransferContributionRate'
+  | 'PurchaseBill'
+  | 'AccountingDocument'
+  | 'AccountingMonth';
 
 export interface AuditEntry {
   entity: AuditEntity;

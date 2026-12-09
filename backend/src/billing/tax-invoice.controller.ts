@@ -75,8 +75,8 @@ export class TaxInvoiceController {
   }
 
   @Get('wht-certificates')
-  listCertificates(@Query('customerId') customerId?: string) {
-    return this.taxInvoices.listCertificates({ customerId });
+  listCertificates(@Query('customerId') customerId?: string, @Query('recordedMonth') recordedMonth?: string) {
+    return this.taxInvoices.listCertificates({ customerId, recordedMonth });
   }
 
   // multipart: file (รูป/PDF - บังคับสำหรับกระดาษ), method, certificateNo, certificateDate, amount, note, taxInvoiceIds (คั่นด้วย ,)

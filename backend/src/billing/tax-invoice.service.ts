@@ -488,9 +488,17 @@ export class TaxInvoiceService {
     return { updated: count };
   }
 
-  async listCertificates(params: { customerId?: string }) {
+  // recordedMonth (YYYY-MM, เวลาไทย) = 50 ทวิ ที่บันทึกรับในเดือนนั้น - หน้าส่งบัญชีประจำเดือนใช้ (2026-12-09)
+  async listCertificates(params: { customerId?: string; recordedMonth?: string }) {
+    const m = params.recordedMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(params.recordedMonth) ? params.recordedMonth : null;
+    let range: { gte: Date; lt: Date } | null = null;
+    if (m) {
+      const [y, mo] = m.split('-').map(Number);
+      const next = mo === 12 ? `${y + 1}-01` : `${y}-${String(mo + 1).padStart(2, '0')}`;
+      range = { gte: new Date(`${m}-01T00:00:00+07:00`), lt: new Date(`${next}-01T00:00:00+07:00`) };
+    }
     const rows = await this.prisma.whtCertificate.findMany({
-      where: { ...(params.customerId ? { customerId: params.customerId } : {}) },
+      where: { ...(params.customerId ? { customerId: params.customerId } : {}), ...(range ? { createdAt: range } : {}) },
       orderBy: { createdAt: 'desc' },
       take: 200,
       include: { customer: { select: { name: true, company: true } }, taxInvoices: { select: { id: true, taxInvoiceNo: true, whtAmount: true } } },

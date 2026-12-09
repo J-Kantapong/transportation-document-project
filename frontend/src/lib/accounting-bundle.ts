@@ -100,12 +100,12 @@ export interface AccountingPackage {
   warnings: string[];
 }
 
-export async function buildAccountingPackage(month: string, rows: TaxInvoice[], onProgress: (text: string) => void): Promise<AccountingPackage> {
+// ไฟล์ฝั่งขายของเดือน (Excel + PDF สำเนาใบกำกับ + ไฟล์ 50 ทวิ) - prefix = โฟลเดอร์ใน ZIP ("" = ระดับบนสุด)
+// ใช้ทั้งปุ่มชุดส่งบัญชีของหน้าใบกำกับ และหน้าส่งบัญชีประจำเดือน (ผู้ใช้ 2026-12-09)
+export async function collectSalesFiles(rows: TaxInvoice[], onProgress: (text: string) => void, prefix = ""): Promise<{ files: Zippable; certificateFiles: number; warnings: string[] }> {
   const warnings: string[] = [];
   const active = rows.filter(isActive);
   const files: Zippable = {};
-
-  // 50 ทวิ: ไฟล์เดียวอาจครอบคลุมหลายใบกำกับ - เก็บไฟล์เดียว ตั้งชื่อด้วยเลข TV ทุกใบที่ครอบคลุม
   const certs = new Map<string, TaxInvoice[]>();
   for (const t of active) if (t.whtCertificate?.hasFile) certs.set(t.whtCertificate.id, [...(certs.get(t.whtCertificate.id) ?? []), t]);
   const fileNameByCert = new Map<string, string>();
@@ -117,19 +117,29 @@ export async function buildAccountingPackage(month: string, rows: TaxInvoice[], 
     try {
       const blob = await fetchAuthedBlob(whtCertificateFilePath(certId));
       const name = certFileName(tvs, certId, cert.certificateNo, extOf(blob.type));
-      files[name] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
+      files[prefix + name] = [new Uint8Array(await blob.arrayBuffer()), { level: 0 }];
       fileNameByCert.set(certId, name);
     } catch (err) {
       warnings.push(`ดึงไฟล์ 50 ทวิ ของ ${tvs.map((x) => x.taxInvoiceNo).join(", ")} ไม่สำเร็จ: ${err instanceof Error ? err.message : "ไม่ทราบสาเหตุ"}`);
     }
   }
-
   onProgress("สร้าง Excel รายงานภาษีขาย...");
-  files["tax-sales-report.xlsx"] = [await buildSalesTaxExcel(rows, fileNameByCert), { level: 0 }];
+  files[`${prefix}tax-sales-report.xlsx`] = [await buildSalesTaxExcel(rows, fileNameByCert), { level: 0 }];
+  if (rows.length) {
+    onProgress(`สร้าง PDF สำเนาใบกำกับ ${rows.length} ใบ (ใช้เวลาสักครู่)...`);
+    const pdf = await htmlToPdfBlob(buildTaxInvoiceBundleHtml(rows), { orientation: "portrait", marginMm: 12 });
+    files[`${prefix}tax-invoice-copies.pdf`] = [new Uint8Array(await pdf.arrayBuffer()), { level: 0 }];
+  }
+  return { files, certificateFiles: fileNameByCert.size, warnings };
+}
 
-  onProgress(`สร้าง PDF สำเนาใบกำกับ ${rows.length} ใบ (ใช้เวลาสักครู่)...`);
-  const pdf = await htmlToPdfBlob(buildTaxInvoiceBundleHtml(rows), { orientation: "portrait", marginMm: 12 });
-  files["tax-invoice-copies.pdf"] = [new Uint8Array(await pdf.arrayBuffer()), { level: 0 }];
+export async function buildAccountingPackage(month: string, rows: TaxInvoice[], onProgress: (text: string) => void): Promise<AccountingPackage> {
+  const active = rows.filter(isActive);
+  // 50 ทวิ: ไฟล์เดียวอาจครอบคลุมหลายใบกำกับ - เก็บไฟล์เดียว ตั้งชื่อด้วยเลข TV ทุกใบที่ครอบคลุม
+  const sales = await collectSalesFiles(rows, onProgress);
+  const files: Zippable = sales.files;
+  const warnings = sales.warnings;
+  const fileNameByCert = { size: sales.certificateFiles };
 
   const sum = (f: (t: TaxInvoice) => number) => round2(active.reduce((s, t) => s + f(t), 0));
   const waiting = active.filter((t) => t.whtAmount > 0 && !t.whtCertificate);
