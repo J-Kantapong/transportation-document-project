@@ -4,6 +4,8 @@
 //   (เศษสตางค์ลงคันสุดท้าย) หรือส่งยอดรายคันมาเองได้ แต่ผลรวมต้องเท่ายอดใบ
 // - ยอดของแต่ละคัน (Vehicle.transferBillCost) คือส่วน Bill ของขั้น 2 แยกจาก No bill (Vehicle.transferCost) และตอนวางบิล
 //   ระบบบวกเข้าค่าธรรมเนียมราชการของบิล (InvoiceLine.transferReceiptAmount)
+// - ไม่มีใบเสร็จ (ผู้ใช้ 2026-12-10: ใบหาย/ไม่ได้ใบ แต่ยังเก็บเงินลูกค้า): ส่ง noFileReason แทนไฟล์ = บันทึกยอดอย่างเดียว
+//   แถวไม่มี storageKey · ยอดไปขึ้นบิลแบบเดียวกับใบที่มีไฟล์ · เหตุผลเก็บที่ใบและ VehicleEditLog
 // - ไฟล์เดิมอัปโหลดซ้ำไม่ได้ (contentHash) · แก้ยอด/ถอดคันต้องมีเหตุผล เก็บลง VehicleEditLog · รถที่อยู่ในบิลแล้วแก้ไม่ได้ (บิลเก็บยอดไว้แล้ว)
 import { randomUUID } from 'node:crypto';
 import { BadRequestException, ConflictException, Inject, Injectable, NotFoundException } from '@nestjs/common';
@@ -125,22 +127,33 @@ export class TransferNoticeReceiptsService {
   }
 
   // แนบใบเสร็จ 1 ไฟล์กับรถ 1 คันหรือหลายคัน - ทำได้ทั้งก่อนและหลังติ๊กดำเนินการแล้ว (รถเก่าที่ทำขั้น 2 ไปก่อนมีช่องนี้แนบย้อนหลังได้)
-  async attach(file: TransferNoticeReceiptFile | undefined, body: { vehicleIds?: unknown; totalAmount?: unknown; amounts?: unknown } = {}) {
-    if (!file?.buffer?.length) throw bad('กรุณาแนบไฟล์ใบเสร็จแจ้งย้าย');
-    if (file.size > MAX_RECEIPT_BYTES) throw bad('ไฟล์ใหญ่เกิน 8MB');
-    const type = detectAttachmentType(file.buffer);
-    if (!type) throw bad('ไฟล์ใบเสร็จต้องเป็นรูป (JPG/PNG/WEBP) หรือ PDF');
+  async attach(
+    file: TransferNoticeReceiptFile | undefined,
+    body: { vehicleIds?: unknown; totalAmount?: unknown; amounts?: unknown; noFileReason?: unknown } = {},
+  ) {
+    const upload = file?.buffer?.length ? file : null;
+    const noFileReason = typeof body.noFileReason === 'string' ? body.noFileReason.trim().slice(0, 200) : '';
+    if (upload && noFileReason) throw bad('แนบไฟล์ใบเสร็จ หรือเลือก "ไม่มีใบเสร็จ" อย่างใดอย่างหนึ่ง');
+    if (!upload && !noFileReason) throw bad('กรุณาแนบไฟล์ใบเสร็จแจ้งย้าย (หรือเลือก "ไม่มีใบเสร็จ" พร้อมระบุเหตุผล)');
+    const type = upload ? detectAttachmentType(upload.buffer) : null;
+    if (upload) {
+      if (upload.size > MAX_RECEIPT_BYTES) throw bad('ไฟล์ใหญ่เกิน 8MB');
+      if (!type) throw bad('ไฟล์ใบเสร็จต้องเป็นรูป (JPG/PNG/WEBP) หรือ PDF');
+    }
     const ids = parseVehicleIds(body.vehicleIds);
     const total = parseAmount(body.totalAmount, 'ยอดรวมของใบเสร็จ');
     const shares = sharesFor(ids, total, parseAmounts(body.amounts));
 
-    const contentHash = contentHashOf(file.buffer);
-    if (await this.prisma.transferNoticeReceipt.findUnique({ where: { contentHash }, select: { id: true } })) throw duplicateUpload(DUPLICATE_ERROR);
-
-    const now = new Date();
-    const ym = `${now.getUTCFullYear()}/${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
-    const storageKey = `transfer-notice/${ym}/${randomUUID()}.${type.ext}`;
-    await this.storage.put(storageKey, file.buffer, type.mimeType);
+    let contentHash: string | null = null;
+    let storageKey: string | null = null;
+    if (upload && type) {
+      contentHash = contentHashOf(upload.buffer);
+      if (await this.prisma.transferNoticeReceipt.findUnique({ where: { contentHash }, select: { id: true } })) throw duplicateUpload(DUPLICATE_ERROR);
+      const now = new Date();
+      const ym = `${now.getUTCFullYear()}/${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
+      storageKey = `transfer-notice/${ym}/${randomUUID()}.${type.ext}`;
+      await this.storage.put(storageKey, upload.buffer, type.mimeType);
+    }
     try {
       return await this.prisma.$transaction(async (tx) => {
         const vehicles = await this.lockVehicles(tx, ids);
@@ -156,22 +169,23 @@ export class TransferNoticeReceiptsService {
         const receipt = await tx.transferNoticeReceipt.create({
           data: {
             storageKey,
-            mimeType: type.mimeType,
-            sizeBytes: file.size,
-            originalName: file.originalname?.slice(0, 200) ?? null,
+            mimeType: type?.mimeType ?? null,
+            sizeBytes: upload ? upload.size : null,
+            originalName: upload?.originalname?.slice(0, 200) ?? null,
             contentHash,
+            noFileReason: noFileReason || null,
             totalAmount: total,
             createdById: currentUser()?.id ?? null,
           },
         });
         for (const [i, id] of ids.entries()) {
           await tx.vehicle.update({ where: { id }, data: { transferReceiptId: receipt.id, transferBillCost: shares[i] } });
-          await this.log(tx, id, 'แนบใบเสร็จแจ้งย้าย', { transferBillCost: { from: null, to: shares[i].toFixed(2) } });
+          await this.log(tx, id, noFileReason ? `บันทึกยอดแจ้งย้ายแบบไม่มีใบเสร็จ: ${noFileReason}` : 'แนบใบเสร็จแจ้งย้าย', { transferBillCost: { from: null, to: shares[i].toFixed(2) } });
         }
         return { id: receipt.id, totalAmount: total, vehicles: ids.map((id, i) => ({ id, amount: shares[i] })) };
       });
     } catch (err) {
-      await this.storage.delete(storageKey).catch(() => undefined); // บันทึกไม่สำเร็จ = ไม่ทิ้งไฟล์ค้างใน storage
+      if (storageKey) await this.storage.delete(storageKey).catch(() => undefined); // บันทึกไม่สำเร็จ = ไม่ทิ้งไฟล์ค้างใน storage
       if (isContentHashConflict(err)) throw duplicateUpload(DUPLICATE_ERROR);
       throw err;
     }
@@ -194,6 +208,8 @@ export class TransferNoticeReceiptsService {
       totalAmount: Number(receipt.totalAmount),
       mimeType: receipt.mimeType,
       originalName: receipt.originalName,
+      hasFile: receipt.storageKey !== null,
+      noFileReason: receipt.noFileReason,
       createdAt: receipt.createdAt.toISOString(),
       vehicles: receipt.vehicles.map((v) => ({
         id: v.id,
@@ -208,6 +224,7 @@ export class TransferNoticeReceiptsService {
   async getFile(id: string) {
     const receipt = await this.prisma.transferNoticeReceipt.findUnique({ where: { id }, select: { storageKey: true, mimeType: true } });
     if (!receipt) throw new NotFoundException({ error: 'ไม่พบใบเสร็จแจ้งย้าย' });
+    if (!receipt.storageKey || !receipt.mimeType) throw new NotFoundException({ error: 'รายการนี้บันทึกยอดแบบไม่มีใบเสร็จ - ไม่มีไฟล์' });
     const ext = receipt.storageKey.slice(receipt.storageKey.lastIndexOf('.') + 1);
     return { data: await this.storage.get(receipt.storageKey), mimeType: receipt.mimeType, fileName: `transfer-notice-receipt.${ext}` };
   }

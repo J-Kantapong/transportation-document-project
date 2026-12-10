@@ -606,7 +606,8 @@ export interface TransferNoticeVehicle {
   // ข้ามใบเสร็จแจ้งย้าย (ผู้ใช้ 2026-10-19): เหตุผลที่บันทึกไว้ (null = ไม่ได้ข้าม)
   transferReceiptWaivedReason?: string | null;
   transferBillCost?: string | null;
-  transferReceipt?: { id: string; totalAmount: string; vehicleCount: number } | null;
+  // noFileReason = บันทึกยอดแบบไม่มีใบเสร็จ (ผู้ใช้ 2026-12-10) · null = มีไฟล์
+  transferReceipt?: { id: string; totalAmount: string; vehicleCount: number; noFileReason?: string | null } | null;
   // ใช้กับปุ่ม "✎ แก้" ของคันที่ดำเนินการแล้ว (ผู้ใช้ 2026-09-27): ยกเลิกสถานะได้ถ้ายังไม่ส่งตรวจ แก้ได้จนกว่าจะยื่นเอกสาร
   inspectionSentDate?: string | null;
   submitted?: boolean;

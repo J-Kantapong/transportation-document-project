@@ -12,8 +12,10 @@ export interface TransferReceiptShare {
 export interface TransferReceiptDetail {
   id: string;
   totalAmount: number;
-  mimeType: string;
+  mimeType: string | null;
   originalName: string | null;
+  hasFile: boolean;
+  noFileReason: string | null;
   createdAt: string;
   vehicles: Array<{ id: string; chassis: string; customerName: string; transferDone: boolean; amount: number | null }>;
 }
@@ -26,9 +28,11 @@ export function splitEvenly(total: number, count: number): number[] {
 }
 
 export const transferReceiptsApi = {
-  attach: (file: File, vehicleIds: string[], totalAmount: string) => {
+  // file = null + noFileReason = บันทึกยอดแบบไม่มีใบเสร็จ (ผู้ใช้ 2026-12-10)
+  attach: (file: File | null, vehicleIds: string[], totalAmount: string, noFileReason?: string) => {
     const form = new FormData();
-    form.append("file", file);
+    if (file) form.append("file", file);
+    else form.append("noFileReason", noFileReason ?? "");
     form.append("vehicleIds", vehicleIds.join(","));
     form.append("totalAmount", totalAmount);
     return request<{ id: string; totalAmount: number; vehicles: TransferReceiptShare[] }>("/api/transfer-notice-receipts", { method: "POST", body: form });

@@ -34,6 +34,9 @@ const afterTransferEditable = (v: TransferNoticeVehicle) =>
 
 // งานแจ้งย้าย (จดต่างจังหวัด) ต้องแนบใบเสร็จแจ้งย้ายก่อนติ๊กดำเนินการแล้ว (ผู้ใช้ 2026-10-08) - backend บังคับเหมือนกัน
 const receiptMissing = (v: TransferNoticeVehicle) => !!v.receiptRequired && !v.transferReceipt;
+// แนบใบเสร็จ / บันทึกยอดได้: ยังไม่มีใบ หรือข้ามใบเสร็จไว้แต่จะเก็บเงินลูกค้า (ผู้ใช้ 2026-12-10)
+const canAddReceipt = (v: TransferNoticeVehicle) =>
+  !v.transferReceipt && (!!v.receiptRequired || (v.status === "แจ้งย้าย" && !!v.transferReceiptWaivedReason));
 
 interface RowState {
   done: boolean;
@@ -662,7 +665,7 @@ export default function TransferNoticePage() {
           <div style={{ display: "flex", alignItems: "center", gap: 14 }}>
             <Notice tone={bulkMessage.error ? "error" : "info"}>{bulkMessage.text}</Notice>
             <TransferReceiptAttachButton
-              picked={[...pendingVehicles, ...completedVehicles].filter((v) => receiptPicked.has(v.id) && receiptMissing(v) && canEdit(v))}
+              picked={[...pendingVehicles, ...completedVehicles].filter((v) => receiptPicked.has(v.id) && canAddReceipt(v) && canEdit(v))}
               onDone={(message) => {
                 setReceiptPicked(new Set());
                 toast.success(message);

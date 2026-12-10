@@ -147,3 +147,32 @@ describe('TransferNoticeReceiptsService.detach', () => {
     ).toContain('อยู่ในบิล IV9');
   });
 });
+
+// ไม่มีใบเสร็จ (ผู้ใช้ 2026-12-10): บันทึกยอดอย่างเดียวพร้อมเหตุผล ยอดไปขึ้นบิลแบบเดียวกับใบที่มีไฟล์
+describe('บันทึกยอดแจ้งย้ายแบบไม่มีใบเสร็จ', () => {
+  it('ไม่มีไฟล์ + เหตุผล = บันทึกยอดต่อคัน ไม่แตะ storage และบันทึกเหตุผลลง log', async () => {
+    const { svc, receiptCreate, vehicleUpdate, logCreate, storage } = setup([vehicle({ transferDone: true })]);
+    const result = await svc.attach(undefined, { vehicleIds: 'v1', totalAmount: '195', noFileReason: 'ใบเสร็จหาย' });
+    expect(result.vehicles).toEqual([{ id: 'v1', amount: 195 }]);
+    expect(storage.put).not.toHaveBeenCalled();
+    expect(receiptCreate.mock.calls[0][0].data).toMatchObject({ storageKey: null, mimeType: null, contentHash: null, noFileReason: 'ใบเสร็จหาย' });
+    expect(vehicleUpdate.mock.calls[0][0].data).toEqual({ transferReceiptId: 'r1', transferBillCost: 195 });
+    expect(logCreate.mock.calls[0][0].data.remark).toContain('ใบเสร็จหาย');
+  });
+
+  it('ไม่มีทั้งไฟล์และเหตุผล = ไม่บันทึก', async () => {
+    const { svc, receiptCreate } = setup([vehicle()]);
+    expect(await errorOf(svc.attach(undefined, { vehicleIds: 'v1', totalAmount: '195', noFileReason: '  ' }))).toContain('กรุณาแนบไฟล์');
+    expect(receiptCreate).not.toHaveBeenCalled();
+  });
+
+  it('ส่งทั้งไฟล์และเหตุผลไม่มีใบ = ปฏิเสธ', async () => {
+    const { svc } = setup([vehicle()]);
+    expect(await errorOf(svc.attach(file, { vehicleIds: 'v1', totalAmount: '195', noFileReason: 'หาย' }))).toContain('อย่างใดอย่างหนึ่ง');
+  });
+
+  it('รถที่อยู่ในบิลแล้วบันทึกไม่ได้', async () => {
+    const { svc } = setup([vehicle({ invoiceLines: [{ invoice: { invoiceNo: 'IV-1' } }] })]);
+    expect(await errorOf(svc.attach(undefined, { vehicleIds: 'v1', totalAmount: '195', noFileReason: 'หาย' }))).toContain('IV-1');
+  });
+});
