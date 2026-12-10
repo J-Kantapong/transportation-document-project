@@ -6,7 +6,7 @@ export interface LineEvent {
   type: string;
   replyToken?: string;
   source?: { type?: string; userId?: string };
-  message?: { type?: string; text?: string; id?: string; fileName?: string };
+  message?: { type?: string; text?: string; id?: string; fileName?: string; imageSet?: { id?: string; index?: number; total?: number } };
   postback?: { data?: string; params?: { date?: string } };
   deliveryContext?: { isRedelivery?: boolean };
 }

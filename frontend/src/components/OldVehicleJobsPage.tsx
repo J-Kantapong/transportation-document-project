@@ -546,8 +546,9 @@ interface JobTypeState {
   newVehicle: { id: string; label: string } | null; // สลับเลข รถเก่า กับ รถใหม่: รถใหม่ที่จะรับเลข (ไม่บังคับ)
   firstRegText: string;
   taxExpiryText: string;
+  vehicleType: string; // ต่อภาษีของรถที่ยังไม่รู้ประเภทรถ (แถวย้อนหลังจากงานเดิม) - เลือกที่นี่แล้วบันทึกลงข้อมูลรถ
 }
-const EMPTY_TYPE: JobTypeState = { jobType: "", swapKind: "", newVehicle: null, firstRegText: "", taxExpiryText: "" };
+const EMPTY_TYPE: JobTypeState = { jobType: "", swapKind: "", newVehicle: null, firstRegText: "", taxExpiryText: "", vehicleType: "" };
 
 const NEW_VEHICLE_ENTRY = "/registration/new-vehicle/entry";
 
@@ -671,7 +672,9 @@ function JobTypeFields({
   allowPair?: boolean; // ฟอร์มรับงานเท่านั้น: เลือก รถเก่า กับ รถเก่า ได้ (ต้องรับ 2 คันพร้อมกัน)
   locked?: boolean; // คันคู่ของงานสลับเลข - ประเภทงานตามคันแรก แก้ไม่ได้
 }) {
-  const needsDates = value.jobType === "TAX_RENEWAL" && !isTransportType(vehicleType);
+  // รถที่ยังไม่รู้ประเภทรถ (รย. / ขส.) ต้องเลือกก่อน เพราะต่อภาษีใช้ประเภทรถคิดเรื่องตรวจรถและค่าภาษี
+  const askVehicleType = value.jobType === "TAX_RENEWAL" && !vehicleType && !locked;
+  const needsDates = value.jobType === "TAX_RENEWAL" && !isTransportType(vehicleType || value.vehicleType);
   return (
     <>
       <label className="field">
@@ -700,6 +703,28 @@ function JobTypeFields({
       {value.jobType === "PLATE_SWAP" && value.swapKind === "OLD_NEW" && (
         <NewVehiclePicker value={value.newVehicle} onChange={(newVehicle) => onChange({ ...value, newVehicle })} vehicleClass={vehicleClass} />
       )}
+      {askVehicleType && (
+        <label className="field">
+          ประเภทรถ (รย. / ขส.) <Req />
+          <select value={value.vehicleType} onChange={(e) => onChange({ ...value, vehicleType: e.target.value })}>
+            <option value="">เลือกประเภทรถ</option>
+            {OLD_VEHICLE_TYPE_GROUPS.map((group) => {
+              const types = group.types.filter((t) => classOfVehicleType(t) === vehicleClass);
+              if (!types.length) return null;
+              return (
+                <optgroup key={group.label} label={group.label}>
+                  {types.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </optgroup>
+              );
+            })}
+          </select>
+          <span className="muted">คันนี้ยังไม่มีประเภทรถในระบบ - เลือกแล้วระบบบันทึกลงข้อมูลรถให้</span>
+        </label>
+      )}
       {value.jobType === "TAX_RENEWAL" && (
         <>
           <label className="field">
@@ -722,7 +747,11 @@ function JobTypeFields({
   );
 }
 
-function typePayload(state: JobTypeState): {
+function typePayload(
+  state: JobTypeState,
+  knownVehicleType: string | null | undefined,
+): {
+  vehicleType?: string;
   jobType?: OldJobType;
   swapKind?: SwapKind;
   newVehicleId?: string;
@@ -740,7 +769,8 @@ function typePayload(state: JobTypeState): {
   const taxExpiryDate = textToIso(state.taxExpiryText);
   if (!firstRegistrationDate) return { error: "กรุณากรอกวันจดทะเบียนครั้งแรกให้ถูกต้อง" };
   if (!taxExpiryDate) return { error: "กรุณากรอกวันครบกำหนดภาษีให้ถูกต้อง" };
-  return { jobType: state.jobType, firstRegistrationDate, taxExpiryDate };
+  if (!knownVehicleType && !state.vehicleType) return { error: "กรุณาเลือกประเภทรถ (รย. / ขส.) ของคันนี้" };
+  return { jobType: state.jobType, firstRegistrationDate, taxExpiryDate, vehicleType: knownVehicleType ? undefined : state.vehicleType };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -899,13 +929,15 @@ function IntakePanel({
     const vehicles: IntakeVehicleInput[] = [];
     for (const [index, row] of rows.entries()) {
       const label = rows.length > 1 ? `คันที่ ${index + 1}: ` : "";
-      const type = typePayload(row.type);
+      // รถใหม่: ประเภทรถอยู่ในช่องข้อมูลรถ (ตรวจว่ากรอกด้านล่าง) - ส่ง "-" ให้ไม่ถามซ้ำในช่องประเภทงาน
+      const { vehicleType: fillVehicleType, ...type } = typePayload(row.type, row.existing ? row.existing.vehicleType : row.vehicleType || "-");
       if (type.error) return setMessage({ text: label + type.error, error: true });
       // คู่สลับเลข: สองคันส่งรหัสคู่เดียวกัน (key ของคันแรก) ให้ระบบจับคู่
       const pairKey = type.swapKind === "OLD_OLD" ? String(row.pairOf ?? row.key) : undefined;
       const shared = { ...type, pairKey, note: row.note.trim() || undefined, duplicateReason: row.duplicateReason.trim() || undefined };
       if (row.existing) {
-        vehicles.push({ vehicleId: row.existing.id, ...shared });
+        // รถเดิมที่ยังไม่มีประเภทรถ + เลือกต่อภาษี: ส่งประเภทรถที่เลือกให้ระบบเติมลงข้อมูลรถ
+        vehicles.push({ vehicleId: row.existing.id, ...shared, vehicleType: fillVehicleType });
         continue;
       }
       const missing = !row.vehicleType
@@ -1295,7 +1327,7 @@ function AddJobDialog({
     if (!customerId) return setError("กรุณาเลือกเจ้าของงาน (ลูกค้า)");
     if (!receivedDate) return setError("กรุณากรอกวันที่รับงานให้ถูกต้อง");
     if (receivedDate > todayIso()) return setError("วันที่รับงานต้องไม่เกินวันนี้");
-    const payload = typePayload(type);
+    const payload = typePayload(type, vehicle.vehicleType);
     if (payload.error) return setError(payload.error);
     setSaving(true);
     try {
@@ -1418,6 +1450,7 @@ function JobDialog({
     newVehicle: job.newVehicle ? { id: job.newVehicle.id, label: [job.newVehicle.chassis, job.newVehicle.brandName].join(" · ") } : null,
     firstRegText: job.firstRegistrationDate ? isoToDisplayDate(job.firstRegistrationDate) : "",
     taxExpiryText: job.taxExpiryDate ? isoToDisplayDate(job.taxExpiryDate) : "",
+    vehicleType: "",
   });
   const [duplicateReason, setDuplicateReason] = useState("");
   const [needsReason, setNeedsReason] = useState(false);
@@ -1451,14 +1484,15 @@ function JobDialog({
   }
 
   function saveType() {
-    const payload = typePayload(type);
+    const payload = typePayload(type, vehicle.vehicleType);
     if (payload.error) return setError(payload.error);
     if (!payload.jobType) return setError("กรุณาเลือกประเภทงาน");
-    const { jobType, swapKind, newVehicleId, firstRegistrationDate, taxExpiryDate } = payload;
+    const { jobType, swapKind, newVehicleId, firstRegistrationDate, taxExpiryDate, vehicleType } = payload;
     // เลือกประเภทให้งานที่ยังรอทำ = ทำต่อขั้นถัดไปเลย (ผู้ใช้ 2026-11-19) · เปลี่ยนประเภทของงานที่เลือกไว้แล้ว = อยู่ที่เดิม
     const firstChoice = !job.jobType;
     void run(async () => {
       const saved = await oldVehicleJobsApi.chooseType(job.id, {
+        vehicleType,
         jobType,
         swapKind,
         newVehicleId,

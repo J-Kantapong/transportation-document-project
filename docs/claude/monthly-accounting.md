@@ -52,6 +52,27 @@ Level red / yellow / info. Red: buyer not the company, no buyer, duplicate (same
 
 A customer 50 ทวิ recorded this month (`WhtCertificate.createdAt`, Bangkok month) for a TV of an earlier month is listed on the hand-off sheet right after this month's TVs ("หนังสือรับรองการหักภาษี ณ ที่จ่าย (ได้รับเพิ่ม) ของ TV…", amount = certificate amount, note = e-WHT / กระดาษ + customer) and its file goes to `01-sales/50tawi-received/`. One whose TVs are all in this month is already shown on the TV row. `GET /api/billing/wht-certificates?recordedMonth=YYYY-MM` filters by recorded month (new optional query).
 
+## Round 2: bills through the LINE secretary (built 2026-12-10)
+
+- Send a photo or a PDF / JPG / PNG file to the secretary chat with no command = a purchase bill (`source = 'LINE'`). `.csv` files still go to the bank-statement flow. Code: `monthly-accounting/line-intake.ts` (pure: commands, buttons, cards), `MonthlyAccountingService` (intake / finish / move / cancel), wired in `SecretaryService.handleEvents`.
+- Photos sent together share LINE's `imageSet` = one batch. Each photo is stored and AI reading starts at once; only the last one of the batch answers, after all reads finish, with one card (bill, amount, status, month; buttons ดู / แก้ในเว็บ, ย้ายไปเดือนก่อน, ยกเลิกชุดนี้ with a confirm step). A batch is remembered by the file name `line-<batch>-<NN>…` (no new column); the "wait for the whole batch" counter is in memory (one server).
+- Photos in one batch with the same seller + bill no. = pages of one bill: merged into one PDF on the first bill (pdf-lib, now also a backend dependency), empty fields filled from the other pages, the other rows soft-cancelled with a reason. Files are not deleted.
+- Month: the current open month (Bangkok); after reading, a bill dated in an earlier month (1-6 months back) whose month is not sent yet moves there (audited).
+- Same file sent again = refused (content hash), shown on the card.
+- Commands: `บัญชี` (this month), `บัญชี เดือนก่อน`, `บัญชี พ.ย.`, `บัญชี พฤศจิกายน 2569`, `บัญชี 11/2569` = status card with a link. Listed in `คำสั่ง`.
+- Month-end reminder: with 0-3 days left, the morning push adds "อีก N วันสิ้นเดือน - มีบิลซื้อค้างอยู่ไหม?" with this month's counts (every morning in that window, since the morning push may skip weekends).
+- Web page: `/accounting/monthly?month=YYYY-MM` opens that month (card links); LINE bills show "ส่งจากไลน์".
+- Live LINE not tested (needs the real channel); batching, page merge, month move, duplicate refusal, move back and cancel were run against the dev DB without AI on 2026-12-10.
+
+## 50 ทวิ from customers through LINE (built 2026-12-10)
+
+- Send a photo / PDF of a 50 ทวิ to the secretary chat, alone or mixed with purchase bills. The bill reader now also answers `documentType = "WHT_CERTIFICATE"` plus `whtAmount` (payer in seller fields, our company in buyer fields, certificate no. in billNo, pay date in billDate, paid amount in base/total).
+- `finishLineBatch` takes such rows out of purchase bills (soft cancel "เป็น 50 ทวิ ที่ลูกค้าส่งมา ไม่ใช่บิลซื้อ", file kept) and the secretary answers one card per certificate (`wht-card.ts`). A 50 ทวิ uploaded on the web purchase-bill page gets a red check telling the user to cancel it there.
+- Matching (`wht-match.ts`, no AI): customers with the payer's tax ID; their TVs ISSUED, WHT > 0, no certificate yet; every set of up to 8 of the newest 18 whose WHT adds up to the certificate's exactly. Ranked by paid amount = service total (within 1 baht), then date = TV issue date, then fewer TVs; when some set matches the paid amount the others are dropped. Up to 3 options shown.
+- Nothing is saved until the user presses บันทึก (postback `wt|ok|<bill id>|<TV nos>`), which calls `TaxInvoiceService.createCertificate` (PAPER, number, date, amount, file, note "ส่งจากไลน์") - the same as the web.
+- The same certificate sent again (same customer + WHT amount, and same number or same service total) = "บันทึกไว้แล้ว"; if the stored one lacks number / date, a button `wt|fill|<bill id>|<cert id>` fills them (never overwrites; audited).
+- Checked 2026-12-10: the 3 sample certificates from the user match TV2026-144 / 143 / 149 on production data (read-only, unit test with the real amounts); the whole flow ran on the dev DB with a simulated reading (record, repeat, cancel). The AI reading of a real 50 ทวิ is not tested yet (no working local key).
+
 ## Wording
 
 Plain Thai the owner uses, no "AI" in user-facing text (user 2026-12-09): e.g. "กำลังอ่านบิล", "ดูช่องนี้อีกที", levels shown as มีปัญหา / ต้องตรวจ / เรียบร้อย.

@@ -104,6 +104,7 @@ describe('readingToFields', () => {
       totalAmount: 107,
       buyerName: null,
       buyerTaxId: null,
+      whtAmount: null,
       uncertainFields: [],
     });
     expect(f.sellerName).toBe('บริษัท ก');

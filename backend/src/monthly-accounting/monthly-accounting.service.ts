@@ -19,6 +19,10 @@ import {
   type PurchaseBillField,
 } from './purchase-bill-extraction.js';
 import { PURCHASE_BILL_EXTRACTOR, type PurchaseBillExtraction, type PurchaseBillExtractor } from './purchase-bill-extractor.js';
+import { PDFDocument } from 'pdf-lib';
+import { bangkokToday } from '../overview/overview-calculator.js';
+import { monthsBetween, monthText, shiftMonth } from './line-intake.js';
+import { isWhtCertificate, WhtIntakeService } from './wht-intake.service.js';
 
 // ชุดส่งบัญชีประจำเดือน (ผู้ใช้ 2026-12-09) - บิลซื้อ + เอกสารอื่นๆ + ล็อกเดือนที่ส่งแล้ว
 // ฝั่งขาย / เงินเดือน / 50 ทวิ ดึงจาก API เดิมบนหน้าเว็บ (ไม่ซ้ำที่นี่)
@@ -116,6 +120,7 @@ export class MonthlyAccountingService implements OnApplicationBootstrap {
     private readonly prisma: PrismaService,
     @Inject(RECEIPT_STORAGE) private readonly storage: ReceiptStorage,
     @Inject(PURCHASE_BILL_EXTRACTOR) private readonly extractor: PurchaseBillExtractor,
+    private readonly wht: WhtIntakeService,
   ) {}
 
   get aiEnabled() {
@@ -342,6 +347,220 @@ export class MonthlyAccountingService implements OnApplicationBootstrap {
     return { data: await this.storage.get(b.storageKey), mimeType: b.mimeType ?? 'application/octet-stream', fileName: `บิลซื้อ-${b.billNo ?? id}.${ext}` };
   }
 
+  // ---------- ส่งบิลทางไลน์เลขา (รอบ 2) ----------
+  // แต่ละรูป/ไฟล์ = 1 event ของไลน์ · รูปที่ส่งพร้อมกันมี imageSet เดียวกัน = 1 ชุด ตอบการ์ดเดียวเมื่อครบชุด
+  // ชุดของบิลจำจากชื่อไฟล์ "line-<ชุด>-<ลำดับ>…" (ไม่ต้องเพิ่มคอลัมน์) · ตัวนับรอครบชุดอยู่ในหน่วยความจำ (เซิร์ฟเวอร์ตัวเดียว)
+
+  private readonly lineBatches = new Map<string, { total: number; done: number; ids: string[]; reads: Promise<void>[]; skipped: Array<{ name: string; reason: string }>; at: number }>();
+
+  private static batchPrefix = (batch: string) => `line-${batch}-`;
+
+  // เดือนที่ยังไม่ล็อก เริ่มจากเดือนนี้ (เวลาไทย)
+  private async openMonthFrom(month: string): Promise<string> {
+    let m = month;
+    for (let i = 0; i < 3; i++) {
+      const lock = await this.prisma.accountingMonth.findUnique({ where: { month: m }, select: { sentAt: true } });
+      if (!lock?.sentAt) return m;
+      m = shiftMonth(m, 1);
+    }
+    return m;
+  }
+
+  // รับ 1 รูป/ไฟล์จากไลน์ - คืน complete = ชุดนี้ครบแล้ว (ผู้เรียกตอบการ์ดด้วย finishLineBatch)
+  async intakeLineFile(input: { batch: string; index: number; total: number; buffer: Buffer; fileName?: string }): Promise<{ complete: boolean }> {
+    const now = Date.now();
+    for (const [k, v] of this.lineBatches) if (now - v.at > 60 * 60 * 1000) this.lineBatches.delete(k);
+    let state = this.lineBatches.get(input.batch);
+    if (!state) {
+      state = { total: Math.max(1, input.total), done: 0, ids: [], reads: [], skipped: [], at: now };
+      this.lineBatches.set(input.batch, state);
+    }
+    const label = input.fileName || `รูปที่ ${input.index}`;
+    try {
+      const type = detectAttachmentType(input.buffer);
+      const safeName = (input.fileName ?? '').replace(/[^\w.฀-๿-]+/g, '_').slice(0, 80);
+      const name = `${MonthlyAccountingService.batchPrefix(input.batch)}${String(input.index).padStart(2, '0')}${safeName ? `-${safeName}` : type ? `.${type.ext}` : ''}`;
+      const stored = await this.storeFile('purchase-bills', { buffer: input.buffer, size: input.buffer.length, originalname: name, mimetype: type?.mimeType ?? '' } as UploadedReceiptFile, async (h) => {
+        const dup = await this.prisma.purchaseBill.findUnique({ where: { contentHash: h }, select: { month: true } });
+        return dup ? `ส่งไปแล้ว (เดือน ${monthText(dup.month)})` : null;
+      });
+      if ('reason' in stored) state.skipped.push({ name: label, reason: stored.reason });
+      else {
+        const month = await this.openMonthFrom(bangkokToday().slice(0, 7));
+        try {
+          const row = await this.prisma.purchaseBill.create({
+            data: { month, source: 'LINE', ...stored.meta, readStatus: this.aiEnabled ? 'PENDING' : 'NONE', createdById: null },
+            select: { id: true },
+          });
+          state.ids.push(row.id);
+          if (this.aiEnabled) state.reads.push(this.readOne(row.id).catch((e: unknown) => console.error('อ่านบิลจากไลน์ไม่สำเร็จ:', e instanceof Error ? e.message : e)));
+        } catch (err) {
+          await this.storage.delete(stored.meta.storageKey).catch(() => undefined);
+          state.skipped.push({ name: label, reason: isContentHashConflict(err) ? 'ส่งไปแล้ว' : 'บันทึกไม่สำเร็จ' });
+          if (!isContentHashConflict(err)) console.error('บันทึกบิลจากไลน์ไม่สำเร็จ:', err instanceof Error ? err.message : err);
+        }
+      }
+    } finally {
+      state.done += 1;
+    }
+    return { complete: state.done >= state.total };
+  }
+
+  // รอ AI อ่านทั้งชุด -> รวมรูปที่เป็นบิลเดียวกัน -> ย้ายไปเดือนตามวันที่บิล -> ข้อมูลสำหรับการ์ด
+  async finishLineBatch(batch: string) {
+    const state = this.lineBatches.get(batch);
+    this.lineBatches.delete(batch);
+    if (state) await Promise.all(state.reads);
+    // 50 ทวิ ที่ส่งปนมา (ผู้ใช้ 2026-12-10): ออกจากบิลซื้อ แล้วไปจับคู่ TV แยก
+    const certificates: string[] = [];
+    for (const r of await this.batchBills(batch)) {
+      if (!isWhtCertificate(r)) continue;
+      await this.wht.takeOut(r.id);
+      certificates.push(r.id);
+    }
+    const merged = await this.mergeBatchPages(batch);
+    await this.placeBatchByBillDate(batch);
+    const rows = await this.batchBills(batch);
+    const months = [...new Set(rows.map((r) => r.month))].sort();
+    const views = await Promise.all(months.map((m) => this.getMonth(m)));
+    const byId = new Map(views.flatMap((v) => v.bills).map((b) => [b.id, b]));
+    const bills = rows
+      .map((r) => byId.get(r.id))
+      .filter((b): b is NonNullable<typeof b> => !!b)
+      .map((b) => ({ ...b, pages: merged.pages.get(b.id) }));
+    const totals = await Promise.all((months.length ? months : [await this.openMonthFrom(bangkokToday().slice(0, 7))]).map((m) => this.monthTotals(m)));
+    return { bills, skipped: state?.skipped ?? [], merged: merged.count, totals, certificates };
+  }
+
+  private batchBills(batch: string) {
+    return this.prisma.purchaseBill.findMany({
+      where: { source: 'LINE', cancelledAt: null, originalName: { startsWith: MonthlyAccountingService.batchPrefix(batch) } },
+      orderBy: { originalName: 'asc' },
+    });
+  }
+
+  // รูปหลายใบที่ผู้ขาย + เลขที่บิลเดียวกันในชุดเดียว = หน้าของบิลเดียว: รวมเป็น PDF ไว้ที่บิลแรก ยกเลิกใบที่เหลือ (ไม่ลบไฟล์)
+  private async mergeBatchPages(batch: string): Promise<{ count: number; pages: Map<string, number> }> {
+    const rows = await this.batchBills(batch);
+    const key = (b: BillRow) => (b.billNo ? `${b.sellerTaxId ?? (b.sellerName ?? '').replace(/\s+/g, '').toLowerCase()}|${b.billNo}` : '');
+    const groups = new Map<string, BillRow[]>();
+    for (const r of rows) {
+      const k = key(r);
+      if (!k || k.startsWith('|')) continue;
+      groups.set(k, [...(groups.get(k) ?? []), r]);
+    }
+    let count = 0;
+    const pages = new Map<string, number>();
+    for (const group of groups.values()) {
+      if (group.length < 2 || group.some((g) => !g.storageKey || !/^(application\/pdf|image\/(jpeg|png))$/.test(g.mimeType ?? ''))) continue;
+      const [first, ...rest] = group;
+      const pdf = await PDFDocument.create();
+      for (const g of group) {
+        const data = await this.storage.get(g.storageKey!);
+        if (g.mimeType === 'application/pdf') {
+          const src = await PDFDocument.load(data, { ignoreEncryption: true });
+          for (const p of await pdf.copyPages(src, src.getPageIndices())) pdf.addPage(p);
+        } else {
+          const img = g.mimeType === 'image/png' ? await pdf.embedPng(data) : await pdf.embedJpg(data);
+          const page = pdf.addPage([img.width, img.height]);
+          page.drawImage(img, { x: 0, y: 0, width: img.width, height: img.height });
+        }
+      }
+      const buffer = Buffer.from(await pdf.save());
+      const stored = await this.storeFile('purchase-bills', { buffer, size: buffer.length, originalname: `${first.originalName}-รวม${group.length}หน้า.pdf`, mimetype: 'application/pdf' } as UploadedReceiptFile, async () => null);
+      if ('reason' in stored) continue;
+      // ช่องที่บิลแรกยังว่าง (เช่น ยอดรวมอยู่หน้าสุดท้าย) เอาจากหน้าถัดไป
+      const fill: Record<string, unknown> = {};
+      for (const f of PURCHASE_BILL_FIELDS) if (first[f] === null) {
+        const v = rest.find((r) => r[f] !== null)?.[f];
+        if (v !== undefined && v !== null) fill[f] = v;
+      }
+      await this.prisma.$transaction(async (tx) => {
+        await tx.purchaseBill.update({ where: { id: first.id }, data: { ...fill, ...stored.meta } });
+        for (const r of rest) {
+          const remark = `รวมเป็นหน้าถัดไปของบิล ${first.billNo}`;
+          await tx.purchaseBill.update({ where: { id: r.id }, data: { cancelledAt: new Date(), cancelReason: remark, contentHash: null } });
+          await writeAudit(tx, { entity: 'PurchaseBill', entityId: r.id, action: 'cancel', remark, changes: { mergedInto: { from: null, to: first.id } } });
+        }
+        await writeAudit(tx, { entity: 'PurchaseBill', entityId: first.id, action: 'update', remark: `รวม ${group.length} หน้าจากไลน์เป็นไฟล์เดียว`, changes: { storageKey: { from: first.storageKey, to: stored.meta.storageKey } } });
+      });
+      count += rest.length;
+      pages.set(first.id, group.length);
+    }
+    return { count, pages };
+  }
+
+  // วันที่บิลอยู่เดือนก่อน และเดือนนั้นยังไม่ส่งบัญชี (ไม่เกิน 6 เดือน) = ย้ายไปเดือนของบิล
+  private async placeBatchByBillDate(batch: string) {
+    for (const r of await this.batchBills(batch)) {
+      if (!r.billDate) continue;
+      const billMonth = r.billDate.toISOString().slice(0, 7);
+      const gap = monthsBetween(billMonth, r.month);
+      if (gap < 1 || gap > 6) continue;
+      const lock = await this.prisma.accountingMonth.findUnique({ where: { month: billMonth }, select: { sentAt: true } });
+      if (lock?.sentAt) continue;
+      await this.prisma.$transaction(async (tx) => {
+        await tx.purchaseBill.update({ where: { id: r.id }, data: { month: billMonth } });
+        await writeAudit(tx, { entity: 'PurchaseBill', entityId: r.id, action: 'update', remark: 'บิลจากไลน์ ย้ายไปเดือนของวันที่บิล', changes: { month: { from: r.month, to: billMonth } } });
+      });
+    }
+  }
+
+  async monthTotals(month: string) {
+    const view = await this.getMonth(month);
+    const bills = view.bills;
+    return {
+      month,
+      count: bills.length,
+      inTax: bills.filter((b) => b.checks.inPurchaseTax).length,
+      vat: Math.round(bills.filter((b) => b.checks.inPurchaseTax).reduce((a, b) => a + (b.vatAmount ?? 0), 0) * 100) / 100,
+      problems: bills.filter((b) => b.readStatus !== 'PENDING' && b.checks.level === 'error').length,
+      toCheck: bills.filter((b) => b.readStatus !== 'PENDING' && b.checks.level === 'warn').length,
+      reading: bills.filter((b) => b.readStatus === 'PENDING').length,
+      documents: view.documents.length,
+      sent: !!view.lock,
+    };
+  }
+
+  async currentOpenMonth() {
+    return this.openMonthFrom(bangkokToday().slice(0, 7));
+  }
+
+  // ปุ่ม "ย้ายไปเดือนก่อน" ของการ์ด - ทั้งชุด
+  async moveLineBatchBack(batch: string): Promise<string> {
+    const rows = await this.batchBills(batch);
+    if (!rows.length) return 'ไม่พบบิลชุดนี้ (อาจยกเลิกไปแล้ว)';
+    const moved: string[] = [];
+    for (const r of rows) {
+      const target = shiftMonth(r.month, -1);
+      try {
+        await this.updateBill(r.id, { month: target });
+        moved.push(target);
+      } catch (err) {
+        return `ย้ายไม่ได้: ${err instanceof ConflictException ? String((err.getResponse() as { error?: string }).error ?? err.message) : 'ลองใหม่อีกครั้ง'}`;
+      }
+    }
+    return `ย้ายบิล ${rows.length} ใบไปเดือน ${[...new Set(moved)].map(monthText).join(', ')} แล้ว`;
+  }
+
+  async lineBatchCount(batch: string) {
+    return (await this.batchBills(batch)).length;
+  }
+
+  // ปุ่ม "ยกเลิกชุดนี้" (หลังกดยืนยัน)
+  async cancelLineBatch(batch: string): Promise<string> {
+    const rows = await this.batchBills(batch);
+    if (!rows.length) return 'ไม่พบบิลชุดนี้ (อาจยกเลิกไปแล้ว)';
+    for (const r of rows) {
+      try {
+        await this.cancelBill(r.id, { remark: 'ยกเลิกจากไลน์ (ส่งผิด)' });
+      } catch (err) {
+        return `ยกเลิกไม่ได้: ${err instanceof ConflictException ? String((err.getResponse() as { error?: string }).error ?? err.message) : 'ลองใหม่อีกครั้ง'}`;
+      }
+    }
+    return `ยกเลิกบิล ${rows.length} ใบแล้ว`;
+  }
+
   private async readOne(id: string) {
     const row = await this.prisma.purchaseBill.findUnique({ where: { id } });
     if (!row || row.readStatus !== 'PENDING' || !row.storageKey || row.cancelledAt) return;
@@ -491,6 +710,12 @@ export class MonthlyAccountingService implements OnApplicationBootstrap {
       updatedAt: b.updatedAt.toISOString(),
     };
     const checks = checkPurchaseBill({ ...dto, uncertainFields: storedExtractionUncertain(b) }, duplicates);
+    // 50 ทวิ ที่อัพเข้าหน้าบิลซื้อ: ไม่ใช่บิลซื้อ - ยกเลิกแล้วส่งรูปเข้าไลน์เลขา หรือแนบที่หน้า 50 ทวิ
+    if (dto.documentType === 'WHT_CERTIFICATE') {
+      checks.issues.unshift({ code: 'wht-certificate', level: 'error', text: 'นี่คือ 50 ทวิ ไม่ใช่บิลซื้อ - ยกเลิกแถวนี้ แล้วแนบที่หน้าติดตาม 50 ทวิ หรือส่งรูปเข้าไลน์เลขา' });
+      checks.level = 'error';
+      checks.inPurchaseTax = false;
+    }
     return { ...dto, checks };
   }
 
