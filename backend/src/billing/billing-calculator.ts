@@ -102,17 +102,24 @@ export function rateCcOf(vehicle: { isMoto: boolean; cc: number | null; fuel?: s
   return vehicle.cc;
 }
 
-export function suggestRate(
-  rates: RateRow[],
-  vehicle: { isMoto: boolean; cc: number | null; fuel?: string | null; chassis?: string | null; registrationProvince?: string | null; body?: string | null },
-): RateRow | null {
+// จดทะเบียนต่างจังหวัด (ผู้ใช้ 2026-12-10: "ราคาไม่เท่ากับ กทม"): รถที่จดจังหวัดอื่นนอกจากกรุงเทพฯ ไม่ใช้ราคาทั่วไปของลูกค้า
+// จับคู่เฉพาะแถวที่ระบุจังหวัดนั้น · ไม่มี = หน้าวางบิลให้กรอกราคาเอง แล้วระบบจำเป็นแถวราคาของลูกค้า+จังหวัดนั้น (provinceRateRow)
+export const HOME_PROVINCE = 'กรุงเทพมหานคร';
+export const isOutOfProvince = (province: string | null | undefined) => !!province && province !== HOME_PROVINCE;
+
+type RateVehicle = { isMoto: boolean; cc: number | null; fuel?: string | null; chassis?: string | null; registrationProvince?: string | null; body?: string | null };
+
+// anyProvince = ใช้กฎเดิม (แถวทั่วไปจับคู่ได้ทุกจังหวัด) - ใช้หาแถวต้นแบบตอนจำราคาจังหวัดใหม่เท่านั้น
+export function suggestRate(rates: RateRow[], vehicle: RateVehicle, opts: { anyProvince?: boolean } = {}): RateRow | null {
   const kind = vehicle.isMoto ? 'MOTO' : 'CAR';
   const cc = rateCcOf(vehicle);
   const chassis = (vehicle.chassis ?? '').toUpperCase();
+  const provinceOnly = !opts.anyProvince && isOutOfProvince(vehicle.registrationProvince);
   const sorted = [...rates].sort((a, b) => specificity(b) - specificity(a) || a.sortOrder - b.sortOrder);
   for (const r of sorted) {
     if (r.kind !== 'BASE') continue; // ค่าเพิ่มไม่ใช่ราคาหลัก
     if (r.vehicleKind !== 'ANY' && r.vehicleKind !== kind) continue;
+    if (provinceOnly && !r.registrationProvince) continue;
     if (r.registrationProvince && r.registrationProvince !== (vehicle.registrationProvince ?? '')) continue;
     if (r.bodyPrefix && !(vehicle.body ?? '').startsWith(r.bodyPrefix)) continue;
     if (r.ccMin !== null || r.ccMax !== null) {
@@ -124,6 +131,28 @@ export function suggestRate(
     return r;
   }
   return null;
+}
+
+// แถวราคาที่จำไว้จากราคาที่บัญชีกรอกตอนวางบิลรถจดต่างจังหวัด (ผู้ใช้ 2026-12-10) - ลูกค้า + จังหวัดนั้น
+// คัดเงื่อนไขชนิดรถ/CC/ประเภทรถ/เลขตัวถังจากแถวทั่วไปที่รถคันนี้เคยจับคู่ได้ (มอไซค์ต่ำกว่า 300 กับ 300 ขึ้นไปจึงจำแยกกัน)
+// ไม่มีแถวทั่วไป = จำตามชนิดรถอย่างเดียว · amount = ค่าบริการก่อน VAT ที่กรอก ไม่รวมค่าเพิ่ม (ค่าเพิ่มยังติ๊กแยกเหมือนเดิม)
+export function provinceRateRow(rates: RateRow[], vehicle: RateVehicle & { registrationProvince: string }, amount: number) {
+  const template = suggestRate(rates, vehicle, { anyProvince: true });
+  const kind = vehicle.isMoto ? 'MOTO' : 'CAR';
+  return {
+    // ชื่อเดียวกับแถวทั่วไป = ข้อความบนบิลเหมือนเดิม (หน้าตั้งราคาแยกแถวด้วยช่องจังหวัดอยู่แล้ว)
+    label: template?.label || (vehicle.isMoto ? 'จดทะเบียนรถจักรยานยนต์ใหม่' : 'จดทะเบียนรถยนต์ใหม่'),
+    vehicleKind: template?.vehicleKind ?? kind,
+    ccMin: template?.ccMin ?? null,
+    ccMax: template?.ccMax ?? null,
+    chassisPrefix: template?.chassisPrefix ?? null,
+    bodyPrefix: template?.bodyPrefix ?? null,
+    registrationProvince: vehicle.registrationProvince,
+    amount: round2(amount),
+    vatInclusive: false,
+    includesReceipt: false,
+    kind: 'BASE',
+  };
 }
 
 export interface InvoiceTotals {

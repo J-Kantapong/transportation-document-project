@@ -41,6 +41,9 @@ const PLATE_REQUEST_NOTE = "ลูกค้าชำระค่าขอใช�
 // ค่าดำเนินการรายคัน (ผู้ใช้ 2026-09-28: จับคู่อัตโนมัติจากข้อมูลรถ ให้ผิดพลาดน้อยที่สุด): เลือกแถวราคาหลักจาก dropdown
 // (ระบบเลือกให้ตามชนิดรถ/CC) + ติ๊กค่าเพิ่ม (ระบบติ๊กให้ตามการยื่น: ขอใช้เลข / ด่วน) แล้วคิดยอดให้เอง - พิมพ์ยอดเองได้เฉพาะ "กำหนดเอง"
 const CUSTOM_RATE = "";
+// จดต่างจังหวัด (ผู้ใช้ 2026-12-10: ราคาไม่เท่ากรุงเทพฯ) ลูกค้ายังไม่มีราคาจังหวัดนี้: กรอกราคาหลักเอง (customText) ค่าเพิ่มยังติ๊กได้
+// ออกบิลแล้วระบบจำเป็นราคาของลูกค้า + จังหวัดนั้น ครั้งหน้าเสนอให้เอง
+const NEW_PROVINCE_RATE = "__new_province__";
 
 interface RowState {
   checked: boolean;
@@ -90,7 +93,7 @@ const RETURNED_LABEL = "(แจ้งย้าย ลูกค้าจดเอ
 
 const newRow = (v: BillingVehicle): RowState => {
   const receiptText = v.receiptAmount === null ? "" : formatMoney(v.receiptAmount);
-  const rateId = v.suggestedRateId ?? CUSTOM_RATE;
+  const rateId = v.suggestedRateId ?? (v.newProvinceRate ? NEW_PROVINCE_RATE : CUSTOM_RATE);
   return {
     checked: false,
     receiptText,
@@ -342,6 +345,10 @@ export function BillingPage() {
     const row = rows[v.id];
     if (!row) return null;
     if (row.rateId === CUSTOM_RATE) return money(row.customText);
+    if (row.rateId === NEW_PROVINCE_RATE) {
+      const typed = money(row.customText);
+      return typed === null ? null : round2(typed + addOnsOf(row).reduce((s, a) => s + rateAmountExVat(a), 0));
+    }
     const rate = rateById.get(row.rateId);
     if (!rate) return null;
     const base = serviceFeeFromRate(rate, money(row.receiptText));
@@ -408,6 +415,7 @@ export function BillingPage() {
     if (mismatch) return `${mismatch} - กด แก้ ${receiptSaysOf(v) ? 'แล้วกด "ใช้ตามใบเสร็จ"' : "ตรวจกับใบเสร็จจริง"}`;
     if (serviceFeeOf(v) !== null) return null;
     if (v.returnedToCustomer && row.rateId === CUSTOM_RATE) return "ส่งคืนลูกค้าจดเอง - ลูกค้ายังไม่มีราคาแจ้งย้าย กด แก้ แล้วพิมพ์ค่าบริการ";
+    if (row.rateId === NEW_PROVINCE_RATE) return `จด จ.${v.newProvinceRate} - ลูกค้ายังไม่มีราคาจังหวัดนี้ กด แก้ แล้วกรอกราคา (ระบบจะจำไว้)`;
     if (row.rateId === CUSTOM_RATE) return `ไม่มีราคาที่ตรงกับรถคันนี้${v.cc === null ? " (ไม่มีข้อมูล cc)" : ""} - กด แก้ แล้วเลือกราคา`;
     return "ราคาไม่ถูกต้อง (ใบเสร็จแพงกว่าราคาเหมารวม?) - กด แก้ แล้วตรวจ";
   };
@@ -442,7 +450,8 @@ export function BillingPage() {
         const row = rows[v.id];
         const fee = serviceFeeOf(v);
         const rate = rateById.get(row.rateId);
-        const name = row.rateId === CUSTOM_RATE ? "กำหนดเอง" : [rate?.label || "(ไม่มีชื่อ)", ...addOnsOf(row).map((a) => a.label)].join(" + ");
+        const baseName = row.rateId === NEW_PROVINCE_RATE ? `ราคาใหม่ จ.${v.newProvinceRate}` : rate?.label || "(ไม่มีชื่อ)";
+        const name = row.rateId === CUSTOM_RATE ? "กำหนดเอง" : [baseName, ...addOnsOf(row).map((a) => a.label)].join(" + ");
         const text = `${name}${row.deduct ? ` − ${PLATE_REQUEST_DEDUCTION}` : ""} = ${fee === null ? "—" : formatMoney(fee)}`;
         return m.set(text, (m.get(text) ?? 0) + 1);
       }, new Map<string, number>())
@@ -585,6 +594,7 @@ export function BillingPage() {
       if (l.serviceFee === null) {
         const row = rows[l.vehicle.id];
         if (row.rateId === CUSTOM_RATE && !row.customText.trim()) return fail(`เลือกราคาของ ${name} (ยังไม่มีราคาที่ตรงกับรถคันนี้)`);
+        if (row.rateId === NEW_PROVINCE_RATE) return fail(`กรอกราคาจด จ.${l.vehicle.newProvinceRate} ของ ${name}`);
         return fail(`ค่าดำเนินการของ ${name} ไม่ถูกต้อง - ตรวจราคาและค่าใบเสร็จ`);
       }
     }
@@ -615,6 +625,7 @@ export function BillingPage() {
           deductionNote: l.deduction ? PLATE_REQUEST_NOTE : null,
           plateSwapId: l.plateSwapId,
           swapReceiptAmount: l.swapReceiptAmount,
+          ...(rows[l.vehicle.id].rateId === NEW_PROVINCE_RATE ? { rememberProvinceRate: money(rows[l.vehicle.id].customText)! } : {}),
         })),
         extras: [],
         ...(draftItems.length ? { items: draftItems } : {}),
@@ -817,7 +828,7 @@ export function BillingPage() {
                     const changed = row.rateId !== row.rateBase || !sameIds(row.addOnIds, row.addOnBase) || row.receiptText !== row.receiptBase;
                     const open = expanded === v.id;
                     const name = plateText(v) || v.chassis;
-                    const notNormal = addOnsOf(row).length > 0 || row.rateId === CUSTOM_RATE || row.deduct;
+                    const notNormal = addOnsOf(row).length > 0 || row.rateId === CUSTOM_RATE || row.rateId === NEW_PROVINCE_RATE || row.deduct;
                     return (
                       <div key={v.id} data-focus-row style={{ borderTop: "1px solid #f0f2f6" }}>
                         {/* หนึ่งคันหนึ่งแถว (ผู้ใช้ 2026-09-28): เลขตัวถัง · ทะเบียน · cc · ราคาใบเสร็จ · ค่าบริการ */}
@@ -887,6 +898,11 @@ export function BillingPage() {
                             ))}
                             {row.rateId === CUSTOM_RATE && !problem && (
                               <span style={{ fontSize: 12, background: "#f5b400", color: "#3d2b00", borderRadius: 6, padding: "1px 6px", marginRight: 6 }}>กำหนดเอง</span>
+                            )}
+                            {row.rateId === NEW_PROVINCE_RATE && !problem && (
+                              <span style={{ fontSize: 12, background: "#f5b400", color: "#3d2b00", borderRadius: 6, padding: "1px 6px", marginRight: 6 }}>
+                                ราคาใหม่ จ.{v.newProvinceRate}
+                              </span>
                             )}
                             {problem ? (
                               <span className="badge alert" title={problem}>
@@ -1091,9 +1107,28 @@ export function BillingPage() {
                                     {r.includesReceipt ? " รวมใบเสร็จ" : ""}
                                   </option>
                                 ))}
+                                {v.newProvinceRate && <option value={NEW_PROVINCE_RATE}>ราคาจด จ.{v.newProvinceRate} (กรอกใหม่ ระบบจำ)</option>}
                                 <option value={CUSTOM_RATE}>กำหนดเอง…</option>
                               </select>
                             </label>
+                            {row.rateId === NEW_PROVINCE_RATE && (
+                              <label className="field">
+                                <span>
+                                  ราคาจด จ.{v.newProvinceRate} (ก่อน VAT) <Req />
+                                </span>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={row.customText}
+                                  onChange={(e) => patchRow(v.id, { customText: e.target.value })}
+                                  style={{ textAlign: "right" }}
+                                  aria-label={`ราคาจดจังหวัด ${name}`}
+                                />
+                                <span className="muted" style={{ fontSize: 12 }}>
+                                  ไม่รวมค่าเพิ่ม · ออกบิลแล้วระบบจำเป็นราคาของ {customer?.name} จ.{v.newProvinceRate}
+                                </span>
+                              </label>
+                            )}
                             {row.rateId === CUSTOM_RATE ? (
                               <label className="field">
                                 ค่าบริการ (กำหนดเอง)

@@ -1,4 +1,4 @@
-import { computeInvoiceTotals, effectiveWhtRate, nextInvoiceNo, rateAmountExVat, serviceFeeFromRate, suggestAddOns, suggestRate, type BillingTerms, type RateRow } from './billing-calculator.js';
+import { computeInvoiceTotals, effectiveWhtRate, nextInvoiceNo, provinceRateRow, rateAmountExVat, serviceFeeFromRate, suggestAddOns, suggestRate, type BillingTerms, type RateRow } from './billing-calculator.js';
 
 const terms = (o: Partial<BillingTerms> = {}): BillingTerms => ({ vat: true, whtRate: 3, whtSpecialRate: null, whtSpecialUntil: null, ...o });
 
@@ -268,5 +268,41 @@ describe('ค่าเพิ่มงานสลับเลข', () => {
       issueDate: '2026-09-28',
     });
     expect(totals.feeTotal).toBe(1000);
+  });
+});
+
+// จดต่างจังหวัด (ผู้ใช้ 2026-12-10): ราคาไม่เท่ากรุงเทพฯ - ไม่ใช้แถวทั่วไป ใช้เฉพาะแถวของจังหวัดนั้น แล้วจำราคาที่กรอก
+describe('ราคาจดต่างจังหวัด', () => {
+  const rate = (o: Partial<RateRow>): RateRow => ({ id: 'r', label: '', vehicleKind: 'ANY', ccMin: null, ccMax: null, chassisPrefix: null, amount: 0, vatInclusive: false, includesReceipt: false, kind: 'BASE', sortOrder: 0, ...o });
+  const general = rate({ id: 'g', label: 'จดทะเบียนรถจักรยานยนต์', vehicleKind: 'MOTO', ccMax: 300, amount: 440 });
+  const big = rate({ id: 'b', label: 'จดทะเบียน 300cc ขึ้นไป', vehicleKind: 'MOTO', ccMin: 300, amount: 935, sortOrder: 1 });
+  const moto = (registrationProvince: string, cc = 125) => ({ isMoto: true, cc, registrationProvince, body: 'รย.12-น้อยกว่า 300cc' });
+
+  it('กรุงเทพฯ ใช้แถวทั่วไปเหมือนเดิม', () => {
+    expect(suggestRate([general, big], moto('กรุงเทพมหานคร'))?.id).toBe('g');
+  });
+
+  it('จังหวัดอื่นไม่มีแถวของจังหวัดนั้น = ไม่เสนอราคา', () => {
+    expect(suggestRate([general, big], moto('นครสวรรค์'))).toBeNull();
+    expect(suggestRate([general, big], moto('สมุทรปราการ'))).toBeNull();
+  });
+
+  it('มีแถวของจังหวัดนั้น = ใช้แถวนั้น · anyProvince = กฎเดิม', () => {
+    const nsw = rate({ id: 'n', vehicleKind: 'MOTO', registrationProvince: 'นครสวรรค์', amount: 900 });
+    expect(suggestRate([general, nsw], moto('นครสวรรค์'))?.id).toBe('n');
+    expect(suggestRate([general], moto('นครสวรรค์'), { anyProvince: true })?.id).toBe('g');
+  });
+
+  it('แถวที่จำคัดช่วง CC จากแถวทั่วไป ชื่อเดิม ราคาก่อน VAT ไม่รวมใบเสร็จ', () => {
+    const row = provinceRateRow([general, big], moto('นครสวรรค์', 400), 1200);
+    expect(row).toMatchObject({ label: 'จดทะเบียน 300cc ขึ้นไป', vehicleKind: 'MOTO', ccMin: 300, ccMax: null, registrationProvince: 'นครสวรรค์', amount: 1200, vatInclusive: false, includesReceipt: false, kind: 'BASE' });
+    // หลังจำแล้ว รถคันถัดไปของจังหวัดเดียวกัน ช่วง CC เดียวกัน ได้ราคานี้
+    const saved = { id: 'new', sortOrder: 2, ...row };
+    expect(suggestRate([general, big, saved], moto('นครสวรรค์', 500))?.amount).toBe(1200);
+    expect(suggestRate([general, big, saved], moto('นครสวรรค์', 125))).toBeNull();
+  });
+
+  it('ลูกค้าไม่มีแถวทั่วไป = จำตามชนิดรถ', () => {
+    expect(provinceRateRow([], { isMoto: false, cc: 1500, registrationProvince: 'ชลบุรี' }, 1500)).toMatchObject({ label: 'จดทะเบียนรถยนต์ใหม่', vehicleKind: 'CAR', ccMin: null });
   });
 });
