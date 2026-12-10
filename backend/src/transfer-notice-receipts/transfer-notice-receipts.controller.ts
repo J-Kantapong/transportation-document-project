@@ -10,11 +10,12 @@ export class TransferNoticeReceiptsController {
   constructor(private readonly service: TransferNoticeReceiptsService) {}
 
   // multipart: file, vehicleIds ("id1,id2"), totalAmount, amounts (JSON { vehicleId: amount } ไม่บังคับ - ไม่ส่ง = หารเท่ากัน)
+  // ไม่มีใบเสร็จ (ผู้ใช้ 2026-12-10): ไม่ส่ง file แต่ส่ง noFileReason แทน = บันทึกยอดอย่างเดียว
   @Post()
   @UseInterceptors(FileInterceptor('file', { limits: { fileSize: MAX_RECEIPT_BYTES } }))
   attach(
     @UploadedFile() file: TransferNoticeReceiptFile | undefined,
-    @Body() body: { vehicleIds?: unknown; totalAmount?: unknown; amounts?: unknown },
+    @Body() body: { vehicleIds?: unknown; totalAmount?: unknown; amounts?: unknown; noFileReason?: unknown },
   ) {
     return this.service.attach(file, body);
   }

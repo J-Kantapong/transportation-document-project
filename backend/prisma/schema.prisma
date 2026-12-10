@@ -303,11 +303,13 @@ model Vehicle {
 // contentHash กันอัปโหลดไฟล์เดิมซ้ำ - ถอดคันสุดท้ายออก = ลบแถวและไฟล์ (hash ว่าง แนบใหม่ได้)
 model TransferNoticeReceipt {
   id           String   @id @default(cuid())
-  storageKey   String   @unique
-  mimeType     String
-  sizeBytes    Int
+  // ไม่มีไฟล์ (ผู้ใช้ 2026-12-10: ใบเสร็จหาย/ไม่ได้ใบ แต่ยังเก็บเงินลูกค้า) = storageKey/mimeType/sizeBytes เป็น null + noFileReason บังคับ
+  storageKey   String?  @unique
+  mimeType     String?
+  sizeBytes    Int?
   originalName String?
   contentHash  String?  @unique
+  noFileReason String?
   totalAmount  Decimal  @db.Decimal(10, 2)
   createdAt    DateTime @default(now())
   createdById  String?

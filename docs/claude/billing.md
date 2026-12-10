@@ -40,6 +40,18 @@ Project documentation for Claude Code and Codex. Moved here unchanged from `CLAU
   first (province > body prefix > `sortOrder`), so a Samut Prakan row wins over the general row wherever it sits in the table;
   a vehicle without a province never matches a province row. The rate editor has "จังหวัดที่จด" and "ประเภทรถ" selects.
   Quotation `RATE` lines do not carry these fields (applied rates get null).
+  Out-of-province vehicles (user 2026-12-10: "ราคาไม่เท่ากับ กทม ... อยากให้ระบบช่วยจำ"): a vehicle whose `registrationProvince` is not
+  กรุงเทพมหานคร (`isOutOfProvince` in `billing-calculator.ts`; สมุทรปราการ included) matches **only** BASE rows of that province;
+  the general (Bangkok) row no longer applies (`suggestRate(..., { anyProvince: true })` keeps the old rule, used only as a template).
+  No province row = the queue row carries `newProvinceRate` (province name) and the billing page selects "ราคาจด จ.X (กรอกใหม่ ระบบจำ)":
+  a required box for the base price before VAT, add-ons still ticked as usual; the row is yellow and flagged until filled. On issue
+  the line sends `rememberProvinceRate` and `createInvoice` (`rememberProvinceRates`, same transaction) creates a BASE
+  `ServiceFeeRate` for customer + province: label / vehicle kind / CC range / body prefix / chassis prefix copied from the general
+  row the vehicle would have matched (`provinceRateRow`; none = vehicle kind only), `vatInclusive` and `includesReceipt` false,
+  last `sortOrder`; already a matching province row (two cars of one province in the bill, or a concurrent save) = not created
+  again. Logged to `AuditLog` (`Customer`, `remember-province-rate`). The next vehicle of that customer + province gets it
+  suggested; edit it in the rate editor. Returned-to-customer vehicles keep their own flow (`newProvinceRate` null).
+  At build time production had 11 out-of-province vehicles (SPI 6, บางบ่อ 3, Spac EV 1, Lexus 1) and no province rows.
   Rate kind `PLATE_REQUEST` (user 2026-09-28, Spac EV: "ขอใช้เลข" priced separately from "ขอใช้" the province) = the
   vehicle's latest submission requested a plate number (`requestsPlateNumber`) - distinct from the pre-existing
   "ลูกค้าชำระค่าขอใช้เลขเอง" deduction checkbox on the billing row, which subtracts from an already-computed fee rather

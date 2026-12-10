@@ -29,11 +29,17 @@ export function TransferReceiptCell({
   onChanged: () => void;
 }) {
   const [error, setError] = useState("");
-  if (!v.receiptRequired) return <span className="muted">ไม่ต้องแนบ</span>;
+  // คันที่ข้ามใบเสร็จไว้ ยังบันทึกยอดย้อนหลังได้ถ้าจะเก็บเงินลูกค้า (ผู้ใช้ 2026-12-10)
+  const waived = v.status === "แจ้งย้าย" && !!v.transferReceiptWaivedReason;
+  if (!v.receiptRequired && !waived) return <span className="muted">ไม่ต้องแนบ</span>;
   if (!v.transferReceipt) {
     return (
       <div>
-        <span className="badge alert">ยังไม่แนบ</span>
+        {waived ? (
+          <span className="badge" title={v.transferReceiptWaivedReason ?? ""}>ข้ามใบเสร็จ</span>
+        ) : (
+          <span className="badge alert">ยังไม่แนบ</span>
+        )}
         {canEdit && (
           <label style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 4, fontSize: 12 }}>
             <input type="checkbox" checked={picked} onChange={(e) => onPick(e.target.checked)} aria-label={`เลือก ${v.chassis} เพื่อแนบใบเสร็จแจ้งย้าย`} />
@@ -50,17 +56,23 @@ export function TransferReceiptCell({
         <b>{v.transferBillCost === null || v.transferBillCost === undefined ? "—" : money(Number(v.transferBillCost))}</b> บาท
         {receipt.vehicleCount > 1 && <span className="muted"> · ใบรวม {receipt.vehicleCount} คัน ({money(Number(receipt.totalAmount))})</span>}
       </div>
-      <button
-        type="button"
-        className="text-button"
-        style={{ fontSize: 12, padding: 0 }}
-        onClick={() => {
-          setError("");
-          transferReceiptsApi.openFile(receipt.id).catch((err) => setError(err instanceof ApiError ? err.message : "เปิดไฟล์ไม่สำเร็จ"));
-        }}
-      >
-        ดูใบเสร็จ
-      </button>
+      {receipt.noFileReason ? (
+        <span className="badge warn" title={`เหตุผล: ${receipt.noFileReason}`}>
+          ไม่มีใบเสร็จ
+        </span>
+      ) : (
+        <button
+          type="button"
+          className="text-button"
+          style={{ fontSize: 12, padding: 0 }}
+          onClick={() => {
+            setError("");
+            transferReceiptsApi.openFile(receipt.id).catch((err) => setError(err instanceof ApiError ? err.message : "เปิดไฟล์ไม่สำเร็จ"));
+          }}
+        >
+          ดูใบเสร็จ
+        </button>
+      )}
       {canEdit && (
         <>
           {" · "}
@@ -79,12 +91,17 @@ export function TransferReceiptAttachButton({ picked, onDone }: { picked: Transf
   const dialogRef = useRef<HTMLDialogElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [totalText, setTotalText] = useState("");
+  // ไม่มีใบเสร็จ (ผู้ใช้ 2026-12-10): ใบหาย/ไม่ได้ใบ - กรอกยอดอย่างเดียว ต้องมีเหตุผล
+  const [noFile, setNoFile] = useState(false);
+  const [noFileReason, setNoFileReason] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [inputKey, setInputKey] = useState(0);
 
   function open() {
     setFile(null);
+    setNoFile(false);
+    setNoFileReason("");
     setTotalText("");
     setError("");
     setInputKey((k) => k + 1);
@@ -95,14 +112,20 @@ export function TransferReceiptAttachButton({ picked, onDone }: { picked: Transf
   const shares = total !== null && picked.length > 0 ? splitEvenly(total, picked.length) : null;
 
   async function save() {
-    if (!file) return setError("เลือกไฟล์ใบเสร็จแจ้งย้าย (รูปหรือ PDF)");
+    if (noFile ? !noFileReason.trim() : !file) {
+      return setError(noFile ? "ระบุเหตุผลที่ไม่มีใบเสร็จ" : "เลือกไฟล์ใบเสร็จแจ้งย้าย (รูปหรือ PDF)");
+    }
     if (total === null) return setError("กรอกยอดรวมของใบเสร็จเป็นตัวเลข");
     setSaving(true);
     setError("");
     try {
-      await transferReceiptsApi.attach(file, picked.map((v) => v.id), totalText.trim());
+      await transferReceiptsApi.attach(noFile ? null : file, picked.map((v) => v.id), totalText.trim(), noFileReason.trim());
       dialogRef.current?.close();
-      onDone(`แนบใบเสร็จแจ้งย้ายแล้ว ${picked.length} คัน - ติ๊กดำเนินการแล้วและบันทึกได้เลย`);
+      onDone(
+        noFile
+          ? `บันทึกยอดแจ้งย้ายแบบไม่มีใบเสร็จแล้ว ${picked.length} คัน - ยอดจะขึ้นในใบวางบิล`
+          : `แนบใบเสร็จแจ้งย้ายแล้ว ${picked.length} คัน - ติ๊กดำเนินการแล้วและบันทึกได้เลย`,
+      );
     } catch (err) {
       setError(err instanceof ApiError ? err.message : "แนบใบเสร็จไม่สำเร็จ");
     } finally {
@@ -131,10 +154,27 @@ export function TransferReceiptAttachButton({ picked, onDone }: { picked: Transf
           ยอดนี้จะไปรวมในค่าธรรมเนียมของใบวางบิล
         </p>
         <div style={{ display: "grid", gap: 12 }}>
-          <label className="field">
-            ไฟล์ใบเสร็จ (รูปหรือ PDF) <Req />
-            <input key={inputKey} type="file" accept="image/*,application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 13 }}>
+            <input type="checkbox" checked={noFile} onChange={(e) => setNoFile(e.target.checked)} />
+            ไม่มีใบเสร็จ (ใบหาย / ไม่ได้ใบ) - กรอกยอดอย่างเดียว
           </label>
+          {noFile ? (
+            <label className="field">
+              เหตุผลที่ไม่มีใบเสร็จ <Req />
+              <input
+                type="text"
+                maxLength={200}
+                value={noFileReason}
+                onChange={(e) => setNoFileReason(e.target.value)}
+                placeholder="เช่น ใบเสร็จหาย / ทำนอกระบบไม่ได้เก็บใบ"
+              />
+            </label>
+          ) : (
+            <label className="field">
+              ไฟล์ใบเสร็จ (รูปหรือ PDF) <Req />
+              <input key={inputKey} type="file" accept="image/*,application/pdf" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+            </label>
+          )}
           <label className="field">
             ยอดรวมของใบเสร็จ (บาท) <Req />
             <input
@@ -173,7 +213,7 @@ export function TransferReceiptAttachButton({ picked, onDone }: { picked: Transf
         )}
         <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
           <button type="button" className="primary" disabled={saving} onClick={save}>
-            {saving ? "กำลังแนบ…" : `แนบกับ ${picked.length} คัน`}
+            {saving ? "กำลังบันทึก…" : noFile ? `บันทึกยอดให้ ${picked.length} คัน` : `แนบกับ ${picked.length} คัน`}
           </button>
           <button type="button" className="text-button" disabled={saving} onClick={() => dialogRef.current?.close()}>
             ยกเลิก
@@ -247,6 +287,9 @@ function TransferReceiptManageButton({ receiptId, vehicle, onChanged }: { receip
           !error && <LoadingState />
         ) : (
           <div style={{ display: "grid", gap: 12 }}>
+            {detail.noFileReason && (
+              <Notice tone="warn">บันทึกยอดแบบไม่มีใบเสร็จ - เหตุผล: {detail.noFileReason}</Notice>
+            )}
             <div className="table-wrap" style={{ maxHeight: 220 }}>
               <table>
                 <thead>

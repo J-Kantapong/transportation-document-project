@@ -173,7 +173,7 @@ function isReinspectionDue(vehicle: {
 
 // ใบเสร็จแจ้งย้ายของรถ (ขั้น 2) พร้อมจำนวนคันที่ใช้ใบเดียวกัน - หน้าแจ้งย้าย/ตัดบัญชีแสดงและใช้ตัดสินว่าติ๊กดำเนินการแล้วได้หรือยัง
 const transferReceiptInclude = {
-  transferReceipt: { select: { id: true, totalAmount: true, _count: { select: { vehicles: true } } } },
+  transferReceipt: { select: { id: true, totalAmount: true, noFileReason: true, _count: { select: { vehicles: true } } } },
 } as const;
 
 const activeSubmissionsInclude = {
@@ -1057,7 +1057,7 @@ export class VehiclesService {
       transferCost: unknown;
       transferBillCost?: unknown;
       transferReceiptWaivedReason?: string | null;
-      transferReceipt?: { id: string; totalAmount: unknown; _count: { vehicles: number } } | null;
+      transferReceipt?: { id: string; totalAmount: unknown; noFileReason?: string | null; _count: { vehicles: number } } | null;
       inspectionSentDate: Date | null;
       afterTransfer?: string | null;
       returnedToCustomerDate?: Date | null;
@@ -1092,7 +1092,13 @@ export class VehiclesService {
       transferReceiptWaivedReason: vehicle.transferReceiptWaivedReason ?? null,
       transferBillCost: vehicle.transferBillCost === null || vehicle.transferBillCost === undefined ? null : String(vehicle.transferBillCost),
       transferReceipt: vehicle.transferReceipt
-        ? { id: vehicle.transferReceipt.id, totalAmount: String(vehicle.transferReceipt.totalAmount), vehicleCount: vehicle.transferReceipt._count.vehicles }
+        ? {
+            id: vehicle.transferReceipt.id,
+            totalAmount: String(vehicle.transferReceipt.totalAmount),
+            vehicleCount: vehicle.transferReceipt._count.vehicles,
+            // บันทึกยอดแบบไม่มีใบเสร็จ (ผู้ใช้ 2026-12-10) - null = มีไฟล์
+            noFileReason: vehicle.transferReceipt.noFileReason ?? null,
+          }
         : null,
       // ใช้กับปุ่ม "✎ แก้" ของคันที่ดำเนินการแล้ว (ผู้ใช้ 2026-09-27): ยกเลิกสถานะได้ถ้ายังไม่ส่งตรวจ แก้ได้จนกว่าจะยื่นเอกสาร
       inspectionSentDate: vehicle.inspectionSentDate?.toISOString().slice(0, 10) ?? null,

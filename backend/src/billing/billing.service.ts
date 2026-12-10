@@ -21,8 +21,10 @@ import { expectedPaymentDate, isPayWeekday, PAY_WEEKS_AFTER_MAX, type PaySchedul
 import { ACCOUNT_LABEL, accountOn, isBillingAccount, type AccountPeriod } from './billing-account.js';
 import {
   computeInvoiceTotals,
+  isOutOfProvince,
   ITEM_KINDS,
   nextInvoiceNo,
+  provinceRateRow,
   rateAmountExVat,
   RATE_KINDS,
   round2,
@@ -688,6 +690,9 @@ export class BillingService {
               suggestedRateId: rate?.id ?? null,
               suggestedAddOnIds: addOns.map((a) => a.id),
               suggestedServiceFee: base === null ? null : round2(base + addOns.reduce((s, a) => s + rateAmountExVat(a), 0)),
+              // จดต่างจังหวัดแต่ลูกค้ายังไม่มีราคาจังหวัดนี้ (ผู้ใช้ 2026-12-10) = ชื่อจังหวัด: หน้าจอให้กรอกราคาเอง แล้วส่ง
+              // rememberProvinceRate ตอนออกบิลให้ระบบจำ · null = มีราคาแล้ว / จดกรุงเทพฯ
+              newProvinceRate: !rate && isOutOfProvince(v.registrationProvince) ? v.registrationProvince : null,
               returnedToCustomer: false,
             };
             // ส่งคืนลูกค้าจดเองหลังแจ้งย้าย (ผู้ใช้ 2026-12-02, vehicles/after-transfer.ts): ไม่มีใบเสร็จจดทะเบียน (0) - ค่าธรรมเนียม
@@ -714,6 +719,7 @@ export class BillingService {
               suggestedRateId: null,
               suggestedAddOnIds: [],
               suggestedServiceFee: transferRate ? rateAmountExVat(transferRate) : null,
+              newProvinceRate: null,
               returnedToCustomer: true,
             };
           }),
@@ -973,8 +979,13 @@ export class BillingService {
     if (typeof dto.customerId !== 'string') throw bad('ต้องระบุลูกค้า');
     if (dto.lines !== undefined && !Array.isArray(dto.lines)) throw bad('รายการรถไม่ถูกต้อง');
 
+    // rememberProvinceRate (ผู้ใช้ 2026-12-10) = ราคาหลักก่อน VAT ที่กรอกให้รถจดต่างจังหวัดที่ลูกค้ายังไม่มีราคาจังหวัดนั้น - จำเป็นแถวราคา
+    const remember = new Map<string, number>();
     const lineInputs = ((dto.lines ?? []) as Array<Record<string, unknown>>).map((l) => {
       if (typeof l?.vehicleId !== 'string') throw bad('รายการรถไม่ถูกต้อง');
+      if (l.rememberProvinceRate !== undefined && l.rememberProvinceRate !== null) {
+        remember.set(l.vehicleId, parseMoney(l.rememberProvinceRate, 'ราคาจดต่างจังหวัดที่จะจำ'));
+      }
       return { vehicleId: l.vehicleId, ...parseLineAmounts(l) };
     });
     if (new Set(lineInputs.map((l) => l.vehicleId)).size !== lineInputs.length) throw bad('มีรถซ้ำในบิล');
@@ -1038,6 +1049,7 @@ export class BillingService {
           if (picks.length && accountOn(periods, issueIso) !== account) {
             throw bad('งานอื่นๆ ที่เลือกอยู่คนละบัญชี (บริษัท/บุคคล) กับรถในบิลนี้ ณ วันออกบิล - แยกออกเป็นบิลละบัญชี');
           }
+          if (remember.size) await this.rememberProvinceRates(tx, customer.id, invoiceNo, vehicles, remember);
           const jobItemsBuilt = await this.lockAndBuildJobItems(tx, customer.id, picks, 0);
           const items = [...jobItemsBuilt, ...customItems.map((it) => ({ ...it, sortOrder: jobItemsBuilt.length + it.sortOrder }))];
           const totals = computeInvoiceTotals({ lines, extras, items, terms: withWht(termsFor(account, toTerms(customer)), whtOverride), issueDate: issueIso });
@@ -1075,6 +1087,39 @@ export class BillingService {
       throw err;
     }
     return this.mapInvoice(invoice);
+  }
+
+  // จำราคาจดต่างจังหวัดที่กรอกตอนออกบิล (ผู้ใช้ 2026-12-10: "ให้ระบบช่วยจำว่าราคาเท่าไหร่ ในจังหวัดและลูกค้านั้นๆ")
+  // สร้างแถวราคา BASE ของลูกค้า + จังหวัดนั้น ครั้งหน้าระบบเสนอราคานี้ให้เอง (แก้ได้ที่หน้าตั้งราคาลูกค้า)
+  // มีแถวที่ตรงอยู่แล้ว (เช่น รถ 2 คันจังหวัดเดียวกันในบิลนี้ หรืออีกเครื่องเพิ่งบันทึก) = ไม่สร้างซ้ำ ใช้แถวแรก
+  private async rememberProvinceRates(
+    tx: Prisma.TransactionClient,
+    customerId: string,
+    invoiceNo: string,
+    vehicles: Array<{ id: string; chassis: string; body: string | null; cc: unknown; fuel: string | null; registrationProvince: string | null }>,
+    remember: Map<string, number>,
+  ) {
+    const rates = (await tx.serviceFeeRate.findMany({ where: { customerId }, orderBy: { sortOrder: 'asc' } })).map(toRate);
+    let sortOrder = rates.reduce((max, r) => Math.max(max, r.sortOrder), -1);
+    for (const v of vehicles) {
+      const amount = remember.get(v.id);
+      if (amount === undefined) continue;
+      const province = v.registrationProvince;
+      if (!province || !isOutOfProvince(province)) throw bad(`รถ ${v.chassis} จดกรุงเทพฯ - ไม่ต้องจำราคาจดต่างจังหวัด`);
+      const vehicle = { isMoto: isMotorcycle(v.body), cc: num(v.cc as Prisma.Decimal | null), fuel: v.fuel, chassis: v.chassis, registrationProvince: province, body: v.body };
+      if (suggestRate(rates, vehicle)) continue;
+      const row = provinceRateRow(rates, vehicle, amount);
+      sortOrder += 1;
+      const created = await tx.serviceFeeRate.create({ data: { customerId, ...row, sortOrder } });
+      rates.push(toRate(created));
+      await writeAudit(tx, {
+        entity: 'Customer',
+        entityId: customerId,
+        action: 'remember-province-rate',
+        remark: `จำราคาจดจังหวัด${province} จากบิล ${invoiceNo} (รถ ${v.chassis})`,
+        changes: { serviceFeeRate: { from: null, to: `${row.label} · ${province} · ${row.vehicleKind} · ${row.amount}` } },
+      });
+    }
   }
 
   // บิลกำหนดเอง (ผู้ใช้ 2026-09-29): งานเก่าที่ย้ายมาจากระบบเดิมซึ่งไม่มีข้อมูลรถในระบบนี้ / ขายสินค้า เช่น ขายรถออกจากบริษัท

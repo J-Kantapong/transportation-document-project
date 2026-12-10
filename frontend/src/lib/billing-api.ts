@@ -325,6 +325,8 @@ export interface BillingVehicle {
   requestedPlateNumber: boolean;
   suggestedRateId: string | null;
   suggestedServiceFee: number | null; // ราคาหลัก + ค่าเพิ่มที่ระบบเลือก (ก่อนหักยอด)
+  // จดต่างจังหวัดแต่ลูกค้ายังไม่มีราคาจังหวัดนี้ (ผู้ใช้ 2026-12-10) = ชื่อจังหวัด - ให้กรอกราคาเองแล้วระบบจำ · null = ไม่ต้อง
+  newProvinceRate?: string | null;
   urgent: boolean; // การยื่นล่าสุดเป็นงานด่วน
   otherProvince: boolean; // ขอใช้ = จังหวัดที่จดทะเบียน ≠ จังหวัดเจ้าของรถ
   transferNotice: boolean; // แจ้งย้าย = จดต่างจังหวัด ไม่ใช่กรุงเทพฯ (ต่างจาก otherProvince)
@@ -642,6 +644,8 @@ export interface CreateInvoiceInput {
     deductionNote: string | null;
     plateSwapId?: string | null;
     swapReceiptAmount?: number | null;
+    // ราคาหลักก่อน VAT ที่กรอกให้รถจดต่างจังหวัด (ผู้ใช้ 2026-12-10) - ระบบจำเป็นราคาของลูกค้า + จังหวัดนั้น
+    rememberProvinceRate?: number;
   }>;
   extras: Array<{ label: string; amount: number }>;
   whtRate?: number; // อัตราหัก ณ ที่จ่ายของบิลนี้ ไม่ส่ง = ตามเงื่อนไขลูกค้า (ผู้ใช้ 2026-09-29)
