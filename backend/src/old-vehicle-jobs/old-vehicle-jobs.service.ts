@@ -185,6 +185,7 @@ export interface IntakeDto {
 }
 
 export interface ChooseTypeDto {
+  vehicleType?: unknown; // ต่อภาษีของรถที่ยังไม่มีประเภทรถ: เลือกแล้วเติมลงข้อมูลรถ
   jobType?: unknown;
   swapKind?: unknown; // สลับเลข: เลือกได้เฉพาะ OLD_NEW (OLD_OLD ต้องรับ 2 คันพร้อมกันจากฟอร์มรับงาน)
   newVehicleId?: unknown; // สลับเลข OLD_NEW: รถใหม่ที่จะรับเลข (ไม่บังคับ, ส่งค่าว่าง = ล้าง)
@@ -830,6 +831,43 @@ export class OldVehicleJobsService {
     return raw;
   }
 
+  // รถที่ยังไม่มีประเภทรถ (แถวย้อนหลังจากงานเดิมที่ไม่เก็บประเภทรถ) แต่จะรับงานต่อภาษี: เลือกประเภทรถในหน้าต่างรับงาน
+  // แล้วเติมลงข้อมูลรถ - คืน null เมื่อไม่ต้องเติม (รถมีประเภทแล้ว / ไม่ได้ส่งมา / ไม่ใช่งานต่อภาษี)
+  private async vehicleTypeFill(
+    row: { id: string; vehicleType: string | null; vehicleClass: string },
+    raw: unknown,
+    jobType: unknown,
+    exceptJobId: string | null,
+  ): Promise<string | null> {
+    if (row.vehicleType || jobType !== 'TAX_RENEWAL' || raw === undefined || raw === null || raw === '') return null;
+    const vehicleType = this.parseVehicleType(raw);
+    if (vehicleClassOfType(vehicleType) !== row.vehicleClass) {
+      throw new BadRequestException({ error: `ประเภทรถต้องเป็น${row.vehicleClass === 'MOTO' ? 'มอเตอร์ไซค์' : 'รถยนต์'}ตามข้อมูลรถคันนี้` });
+    }
+    if (isTransportType(vehicleType)) {
+      const other = await this.prisma.oldVehicleJob.count({
+        where: { vehicleId: row.id, cancelledAt: null, jobId: null, jobType: { not: null, notIn: ['TAX_RENEWAL'] }, ...(exceptJobId ? { id: { not: exceptJobId } } : {}) },
+      });
+      if (other) throw new BadRequestException({ error: 'รถคันนี้มีงานที่ยังไม่ยื่นซึ่งไม่ใช่ต่อภาษี - รถ ขส. ทำได้เฉพาะต่อภาษี ยกเลิกหรือเปลี่ยนประเภทงานนั้นก่อน' });
+    }
+    return vehicleType;
+  }
+
+  // เขียนประเภทรถที่เติม + ประวัติ (รถ ขส. ไม่มีไฟแนนซ์ - เหมือนแก้ข้อมูลรถ)
+  private async writeVehicleTypeFill(tx: Prisma.TransactionClient, vehicleId: string, vehicleType: string) {
+    const before = await tx.oldVehicle.findUniqueOrThrow({ where: { id: vehicleId }, select: { vehicleType: true, financed: true } });
+    if (before.vehicleType) throw new ConflictException({ error: STALE_ERROR });
+    const data = { vehicleType, financed: isTransportType(vehicleType) ? false : before.financed };
+    await tx.oldVehicle.update({ where: { id: vehicleId }, data });
+    await writeAudit(tx, {
+      entity: 'OldVehicle',
+      entityId: vehicleId,
+      action: 'update',
+      remark: 'เติมประเภทรถตอนรับงานต่อภาษี',
+      changes: diffChanges(before, data),
+    });
+  }
+
   // ข้อมูลของประเภทงานที่เลือก: ต่อภาษีต้องรู้วันจดทะเบียนครั้งแรก + วันครบภาษี เพื่อให้ระบบตัดสินเรื่องตรวจรถ
   private jobTypeData(
     vehicle: { vehicleType: string | null; vehicleClass: string },
@@ -908,6 +946,7 @@ export class OldVehicleJobsService {
     const prepared: {
       vehicleId: string | null;
       create: Prisma.OldVehicleUncheckedCreateInput | null;
+      fillVehicleType: string | null;
       vehicleClass: string;
       pairKey: string | null;
       job: {
@@ -928,13 +967,15 @@ export class OldVehicleJobsService {
         let vehicleId: string | null = null;
         let create: Prisma.OldVehicleUncheckedCreateInput | null = null;
         let vehicle: { vehicleType: string | null; vehicleClass: string };
+        let fillVehicleType: string | null = null;
         let key: string;
         const existingId = typeof item?.vehicleId === 'string' ? item.vehicleId.trim() : '';
         if (existingId) {
           const row = await this.prisma.oldVehicle.findUnique({ where: { id: existingId } });
           if (!row) throw new BadRequestException({ error: 'ไม่พบรถคันนี้ในระบบ - ค้นหาใหม่อีกครั้ง' });
           vehicleId = row.id;
-          vehicle = row;
+          fillVehicleType = await this.vehicleTypeFill(row, item?.vehicleType, item?.jobType, null);
+          vehicle = fillVehicleType ? { ...row, vehicleType: fillVehicleType } : row;
           key = row.chassisKey;
         } else {
           const vehicleType = this.parseVehicleType(item?.vehicleType);
@@ -975,6 +1016,7 @@ export class OldVehicleJobsService {
         prepared.push({
           vehicleId,
           create,
+          fillVehicleType,
           vehicleClass: vehicle.vehicleClass,
           pairKey,
           job: {
@@ -1028,6 +1070,7 @@ export class OldVehicleJobsService {
           const vehicleId = item.vehicleId ?? (await tx.oldVehicle.create({ data: item.create!, select: { id: true } })).id;
           // รับงานเพิ่มให้คันเดิม -> แตะ updatedAt ของรถ ให้คันที่เพิ่งรับงานอยู่ต้นรายการ (list อ่านตาม updatedAt)
           if (item.vehicleId) await tx.oldVehicle.update({ where: { id: vehicleId }, data: { updatedAt: new Date() } });
+          if (item.fillVehicleType) await this.writeVehicleTypeFill(tx, vehicleId, item.fillVehicleType);
           await tx.oldVehicleJob.create({
             data: { vehicleId, customerId, receivedDate, ...item.job, createdById: currentUser()?.id ?? null },
           });
@@ -1064,17 +1107,22 @@ export class OldVehicleJobsService {
     if (job.inspectionSentDate) throw new BadRequestException({ error: 'งานนี้ส่งตรวจรถแล้ว - ยกเลิกการส่งตรวจก่อนจึงเปลี่ยนประเภทงานได้' });
     // คู่สลับเลขรับเป็นคู่ - เปลี่ยนประเภทงานของคันเดียวจะทำให้อีกคันค้าง ต้องยกเลิกการรับงาน (ทั้งคู่) แล้วรับใหม่
     if (job.pairId) throw new BadRequestException({ error: 'งานนี้เป็นคู่สลับเลข รถเก่า กับ รถเก่า - ถ้าจะเปลี่ยนประเภทงานให้ยกเลิกการรับงานแล้วรับใหม่' });
-    const typed = this.jobTypeData(job.vehicle, dto ?? {});
+    const fillVehicleType = await this.vehicleTypeFill(job.vehicle, dto?.vehicleType, dto?.jobType, job.id);
+    const typed = this.jobTypeData(fillVehicleType ? { ...job.vehicle, vehicleType: fillVehicleType } : job.vehicle, dto ?? {});
     if (typed.jobVariant === 'OLD_OLD') {
       throw new BadRequestException({ error: 'สลับเลข รถเก่า กับ รถเก่า ต้องรับ 2 คันพร้อมกันจากปุ่ม + รับงาน' });
     }
     const duplicateReason = await this.assertNotDuplicate(job.vehicleId, typed.jobType, job.id, dto?.duplicateReason);
-    await this.prisma.oldVehicleJob
-      .update({
-        where: { id, cancelledAt: null, jobId: null, inspectionSentDate: null, updatedAt: job.updatedAt },
-        data: { ...typed, duplicateReason, newVehicleId: await this.resolveNewVehicleId(dto?.newVehicleId, typed, job.vehicle.vehicleClass) },
-      })
-      .catch(staleIfMissing);
+    const newVehicleId = await this.resolveNewVehicleId(dto?.newVehicleId, typed, job.vehicle.vehicleClass);
+    await this.prisma.$transaction(async (tx) => {
+      await tx.oldVehicleJob
+        .update({
+          where: { id, cancelledAt: null, jobId: null, inspectionSentDate: null, updatedAt: job.updatedAt },
+          data: { ...typed, duplicateReason, newVehicleId },
+        })
+        .catch(staleIfMissing);
+      if (fillVehicleType) await this.writeVehicleTypeFill(tx, job.vehicleId, fillVehicleType);
+    });
     return this.reloadVehicle(job.vehicleId);
   }
 

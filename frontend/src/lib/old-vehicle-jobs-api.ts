@@ -271,7 +271,7 @@ export const oldVehicleJobsApi = {
   updateVehicle: (id: string, data: UpdateOldVehicleInput) => request<One>(`/api/old-vehicle-jobs/vehicles/${id}`, json("PATCH", data)),
   chooseType: (
     id: string,
-    data: { jobType: OldJobType; swapKind?: SwapKind; newVehicleId?: string; firstRegistrationDate?: string; taxExpiryDate?: string; duplicateReason?: string },
+    data: { vehicleType?: string; jobType: OldJobType; swapKind?: SwapKind; newVehicleId?: string; firstRegistrationDate?: string; taxExpiryDate?: string; duplicateReason?: string },
   ) =>
     request<One>(`/api/old-vehicle-jobs/jobs/${id}/type`, json("PATCH", data)),
   sendInspection: (data: { sentDate: string; sentType: "OUTSIDE" | "BRING_IN"; items: { id: string; cost: string }[] }) =>
