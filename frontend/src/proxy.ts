@@ -28,6 +28,6 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  // ไม่ยุ่งกับไฟล์ static/รูป/favicon
-  matcher: ['/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|svg|ico|webp)$).*)'],
+  // ไม่ยุ่งกับไฟล์ static/รูป/favicon/ฟอนต์ (ฟอนต์ใน PDF โหลดได้ทั้งหน้าใบกำกับจากลิงก์ที่ไม่ได้ล็อกอิน และทุก role)
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|.*\\.(?:png|jpg|jpeg|svg|ico|webp|ttf)$).*)'],
 };

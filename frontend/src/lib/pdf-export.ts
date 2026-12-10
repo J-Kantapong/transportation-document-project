@@ -1,12 +1,17 @@
 import { withNoAutoLink } from "./no-auto-link";
 // บันทึกเอกสาร HTML (ชุดเดียวกับที่ใช้พิมพ์) เป็นไฟล์ PDF โดยตรง (ผู้ใช้ 2026-09-25)
 // วาดหน้าเอกสารใน iframe ที่ซ่อนไว้เป็นรูป (html2canvas-pro) แล้ววางลง PDF ทีละหน้า A4 (jspdf) - ภาษาไทยจึงออกเหมือน
-// ที่เบราว์เซอร์แสดงทุกอย่าง (สระ/วรรณยุกต์ไม่เพี้ยน) แลกกับข้อความในไฟล์เป็นรูป เลือก/ค้นหาข้อความไม่ได้
+// ที่เบราว์เซอร์แสดงทุกอย่าง (สระ/วรรณยุกต์ไม่เพี้ยน)
+// ใต้รูปซ้อนตัวหนังสือที่มองไม่เห็น (ฟอนต์ Sarabun, public/fonts) ตรงตำแหน่งเดิม ให้เลือก/คัดลอก/ค้นหาข้อความได้
+// เหมือนไฟล์สแกนที่ผ่าน OCR (ผู้ใช้ 2026-12-10) - โหลดฟอนต์ไม่ได้ก็ยังได้ PDF แบบรูปอย่างเดียว
 // ตัดหน้าตรงขอบล่างของแถว/หัวข้อ ไม่ให้แถวขาดครึ่ง และขึ้นหน้าใหม่ทุก section.slip (ใบส่งงานหลายใบในไฟล์เดียว)
 // library ทั้งสองโหลดเฉพาะตอนกดบันทึก PDF (dynamic import) ไม่เพิ่มขนาดหน้าเว็บปกติ
 
 const PX_PER_MM = 96 / 25.4;
-const SCALE = 2; // ความละเอียดรูป 2 เท่า - ตัวหนังสือคมพอสำหรับพิมพ์
+// ความละเอียดรูป 3 เท่า (~290 dpi) เก็บเป็น PNG (ไม่เสียคุณภาพ ขอบตัวหนังสือไม่มีจุดเลอะแบบ JPEG) - ผู้ใช้ขอให้ชัดขึ้น 2026-12-10
+// วัดรายงานส่งงาน 13 หน้า: เดิม (2 เท่า JPEG 0.92) 6.6 MB 2 วินาที, แบบนี้ 6.9 MB 12 วินาที, 3 เท่า JPEG 0.95 = 12.7 MB
+// (หน้าเอกสารพื้นขาวตัวหนังสือดำ PNG บีบได้ดีกว่า JPEG คุณภาพสูง แลกกับเวลาสร้างไฟล์นานขึ้น)
+const SCALE = 3;
 // เพดานขนาดรูปต่อการวาด 1 ครั้ง (px ของรูป): Firefox ยาวได้ไม่เกิน 32,767 ต่อด้าน, Safari บน iPhone/iPad พื้นที่ราว 16.7 ล้าน px
 // เกินแล้วเบราว์เซอร์ไม่ error แต่ได้รูปว่าง (พบ 2026-09-27: รายงานยาวได้ PDF หน้าขาวทุกหน้า) -> วาดทีละช่วง ช่วงละหลายหน้า
 const MAX_CANVAS_SIDE = 16_000;
@@ -58,9 +63,114 @@ function layoutOf(doc: Document): Layout {
   return { soft: soft.sort((a, b) => a - b), forced: forced.sort((a, b) => a - b), tables };
 }
 
+// ข้อความหนึ่งบรรทัด (px ของเอกสาร, ขอบบนนับจาก body เหมือน layoutOf) สำหรับชั้นตัวหนังสือล่องหน
+interface TextRun {
+  text: string;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+  fontPx: number;
+}
+
+// เก็บข้อความทุกบรรทัดตามลำดับในเอกสาร: text node ที่อยู่บรรทัดเดียวใช้ทั้งก้อน, ที่ขึ้นหลายบรรทัดตัดเป็นคำ (Intl.Segmenter ตัดคำไทยได้)
+// แล้วรวมคำที่อยู่บรรทัดเดียวกันเป็นก้อนเดียว - ข้ามข้อความที่หมุน (ลายน้ำ "ยกเลิก") เพราะวางแนวนอนแล้วไม่ตรงรูป
+function textRunsOf(doc: Document): TextRun[] {
+  const top = doc.body.getBoundingClientRect().top;
+  const view = doc.defaultView!;
+  const runs: TextRun[] = [];
+  const range = doc.createRange();
+  const segmenter = new Intl.Segmenter("th", { granularity: "word" });
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+  for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    const raw = node.textContent ?? "";
+    const el = node.parentElement;
+    if (!raw.trim() || !el || el.closest("script, style")) continue;
+    const style = view.getComputedStyle(el);
+    if (style.visibility === "hidden") continue;
+    if ([...ancestors(el)].some((a) => view.getComputedStyle(a).transform !== "none")) continue;
+    const fontPx = parseFloat(style.fontSize) || 12;
+    const push = (text: string, r: { left: number; top: number; right: number; bottom: number }) => {
+      const clean = text.replace(/\s+/g, " ").trim();
+      if (clean && r.right > r.left) {
+        runs.push({
+          text: clean,
+          left: r.left,
+          top: r.top - top,
+          width: r.right - r.left,
+          height: r.bottom - r.top,
+          fontPx,
+        });
+      }
+    };
+    range.selectNodeContents(node);
+    const rects = range.getClientRects();
+    if (rects.length === 0) continue;
+    if (rects.length === 1) {
+      push(raw, rects[0]);
+      continue;
+    }
+    let line: {
+      text: string;
+      left: number;
+      top: number;
+      right: number;
+      bottom: number;
+    } | null = null;
+    for (const { segment, index } of segmenter.segment(raw)) {
+      range.setStart(node, index);
+      range.setEnd(node, index + segment.length);
+      const r = range.getBoundingClientRect();
+      if (!segment.trim() || r.width === 0) {
+        if (line) line.text += " ";
+        continue;
+      }
+      if (line && Math.abs(r.top - line.top) < fontPx / 2) {
+        line.text += segment;
+        line.left = Math.min(line.left, r.left);
+        line.right = Math.max(line.right, r.right);
+        line.bottom = Math.max(line.bottom, r.bottom);
+      } else {
+        if (line) push(line.text, line);
+        line = {
+          text: segment,
+          left: r.left,
+          top: r.top,
+          right: r.right,
+          bottom: r.bottom,
+        };
+      }
+    }
+    if (line) push(line.text, line);
+  }
+  return runs;
+}
+
+function* ancestors(el: Element): Generator<Element> {
+  for (let a: Element | null = el; a && a.tagName !== "BODY"; a = a.parentElement) yield a;
+}
+
+// ฟอนต์ไทยสำหรับชั้นตัวหนังสือล่องหน - โหลดครั้งเดียวต่อหน้าเว็บ (ราว 90 KB), โหลดไม่ได้ = null (ได้ PDF แบบรูปอย่างเดียว)
+let thaiFont: Promise<string | null> | null = null;
+function loadThaiFont(): Promise<string | null> {
+  thaiFont ??= fetch("/fonts/Sarabun-Regular.ttf")
+    .then((res) => (res.ok ? res.arrayBuffer() : Promise.reject(new Error(String(res.status)))))
+    .then((buf) => {
+      const bytes = new Uint8Array(buf);
+      let binary = "";
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+      return btoa(binary);
+    })
+    .catch(() => {
+      thaiFont = null; // ลองใหม่ครั้งหน้า
+      return null;
+    });
+  return thaiFont;
+}
+
 // สร้างไฟล์ PDF เป็น Blob (ไม่ดาวน์โหลดเอง) - ใช้ตอนต้องใส่ PDF ลงในชุดไฟล์ เช่น ชุดส่งบัญชีรายเดือน (ผู้ใช้ 2026-10-06)
 export async function htmlToPdfBlob(html: string, setup: PdfPageSetup): Promise<Blob> {
-  const [{ jsPDF }, { default: html2canvas }] = await Promise.all([import("jspdf"), import("html2canvas-pro")]);
+  const [{ jsPDF }, { default: html2canvas }, fontBase64] = await Promise.all([import("jspdf"), import("html2canvas-pro"), loadThaiFont()]);
   const pageW = setup.orientation === "portrait" ? 210 : 297;
   const pageH = setup.orientation === "portrait" ? 297 : 210;
   const contentWmm = pageW - setup.marginMm * 2;
@@ -76,6 +186,13 @@ export async function htmlToPdfBlob(html: string, setup: PdfPageSetup): Promise<
     // แล้วรูปที่วาดไม่ตรงกับที่จัดไว้ ได้ PDF ที่ขอบขวาขาด (พบ 2026-11-09 ในชุดส่งบัญชี)
     const docW = Math.round(contentWmm * PX_PER_MM);
     const { soft, forced, tables } = layoutOf(doc);
+    // ชั้นตัวหนังสือเป็นของเสริม: พังตรงไหน (เช่นเบราว์เซอร์เก่าไม่มี Intl.Segmenter) ก็ยังได้ PDF แบบรูป
+    let runs: TextRun[] = [];
+    try {
+      if (fontBase64) runs = textRunsOf(doc);
+    } catch {
+      runs = [];
+    }
 
     // 1) วางหน้าก่อน (px ของเอกสาร): ตัดตรงขอบล่างของแถว/หัวข้อ, หน้าที่เริ่มกลางตาราง (หลังหัวตาราง) วาดหัวตารางซ้ำไว้บนสุด
     //    จึงเหลือที่ให้เนื้อหาน้อยลงเท่าความสูงหัวตาราง
@@ -110,6 +227,27 @@ export async function htmlToPdfBlob(html: string, setup: PdfPageSetup): Promise<
     const maxChunk = Math.floor(Math.min(MAX_CANVAS_SIDE, MAX_CANVAS_AREA / (docW * SCALE)) / SCALE);
     const heads = new Map<Layout["tables"][number], HTMLCanvasElement>();
     const pdf = new jsPDF({ orientation: setup.orientation, unit: "mm", format: "a4", compress: true });
+    if (fontBase64) {
+      pdf.addFileToVFS("Sarabun-Regular.ttf", fontBase64);
+      pdf.addFont("Sarabun-Regular.ttf", "Sarabun", "normal");
+      pdf.setFont("Sarabun", "normal");
+    }
+    // วางข้อความล่องหนให้ตรงกับรูป: y = ระยะจากบนสุดของรูปหน้านั้น (px ของเอกสาร), ยืดความกว้างให้เท่าข้อความจริงในรูป
+    const placeText = (run: TextRun, y: number) => {
+      try {
+        pdf.setFontSize(run.fontPx * 0.75); // px ของเอกสาร (1/96 นิ้ว) -> pt
+        const natural = pdf.getTextWidth(run.text);
+        if (!(natural > 0)) return;
+        // เส้นฐานที่ราว 80% ของความสูงกล่องข้อความ ตรงกับเส้นฐานของตัวหนังสือในรูป
+        pdf.text(run.text, setup.marginMm + run.left / PX_PER_MM, setup.marginMm + (y + run.height * 0.8) / PX_PER_MM, {
+          renderingMode: "invisible",
+          baseline: "alphabetic",
+          horizontalScale: run.width / PX_PER_MM / natural,
+        });
+      } catch {
+        // ข้ามบรรทัดนี้ ไม่ให้ทั้งไฟล์พัง
+      }
+    };
     let chunk: { canvas: HTMLCanvasElement; top: number; bottom: number } | null = null;
     for (const [n, page] of pages.entries()) {
       if (!chunk || page.end > chunk.bottom + 0.5) {
@@ -140,10 +278,16 @@ export async function htmlToPdfBlob(html: string, setup: PdfPageSetup): Promise<
       const sh = Math.min(chunk.canvas.height - sy, slice.height - dy);
       ctx.drawImage(chunk.canvas, 0, sy, chunk.canvas.width, sh, 0, dy, chunk.canvas.width, sh);
       // รูปใหญ่เกินที่เบราว์เซอร์รับได้ได้ "data:," - โยน error ให้หน้าเว็บบอกให้ใช้ปุ่มพิมพ์แทน ไม่บันทึกไฟล์หน้าว่าง
-      const image = slice.toDataURL("image/jpeg", 0.92);
+      const image = slice.toDataURL("image/png");
       if (!image.startsWith("data:image/")) throw new Error("สร้างรูปหน้าเอกสารไม่สำเร็จ");
       if (n > 0) pdf.addPage();
-      pdf.addImage(image, "JPEG", setup.marginMm, setup.marginMm, contentWmm, slice.height / SCALE / PX_PER_MM);
+      pdf.addImage(image, "PNG", setup.marginMm, setup.marginMm, contentWmm, slice.height / SCALE / PX_PER_MM, undefined, "FAST");
+      // ข้อความของหน้านี้: หัวตารางที่วาดซ้ำไว้บนสุด แล้วข้อความที่กึ่งกลางบรรทัดอยู่ในช่วงของหน้า
+      for (const run of runs) {
+        const mid = run.top + run.height / 2;
+        if (table && mid >= table.headTop && mid < table.headBottom) placeText(run, run.top - table.headTop);
+        if (mid >= page.start && mid < page.end) placeText(run, headH + run.top - page.start);
+      }
     }
     return pdf.output("blob");
   } finally {

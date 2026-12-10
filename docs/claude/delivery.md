@@ -11,7 +11,7 @@ Project documentation for Claude Code and Codex. Moved here unchanged from `CLAU
   `/delivery/report` lists slips by date range and customer, reprints any slip, prints the
   report, and lists vehicles whose plate is still owed. Slips and the report can also be saved straight to a PDF file
   (`frontend/src/lib/pdf-export.ts`: the same print HTML is rendered to images with `html2canvas-pro` and paged into
-  A4 with `jspdf`, both loaded only on click, so Thai text looks exactly as on screen but is not selectable; pages
+  A4 with `jspdf`, both loaded only on click, so Thai text looks exactly as on screen; see `ui-patterns.md` for the image quality and the invisible text layer; pages
   break between rows and repeat the table header). No prices anywhere. The `Vehicle` delivery columns are still
   the live state used by the queue and billing. Deliveries saved before this were backfilled by migration
   `20260925200000_add_delivery_slips` (recipient of a later plate delivery read back from `deliveryNote`).
